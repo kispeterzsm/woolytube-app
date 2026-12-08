@@ -252,6 +252,77 @@ void main() {
     expect(analyzer.calls, hasLength(1));
   });
 
+  // A video-only file (a local replacement without sound) used to fail on
+  // every try, so the library never counted as fully measured and "Measure
+  // now" stayed in the settings for good.
+  test(
+    'a file without an audio track counts as measured, like a silent one',
+    () async {
+      final (track, videoPath) = await downloaded(1);
+      await downloaded(2);
+      analyzer.failures[videoPath] = NoAudioTrackException(videoPath);
+      final service = create();
+      service.setEnabled(true);
+      await _until(
+        () => service.progress.measured == 2 && !service.progress.working,
+      );
+      expect(service.progress.total, 2);
+      expect(service.progress.failed, 0);
+      expect(service.progress.hasWorkLeft, isFalse);
+      expect(service.failures, isEmpty);
+      expect(
+        await service.loudnessFor(track.id, videoPath),
+        const MeasuredLoudness(),
+      );
+
+      service.measureNow();
+      service.rescan();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await _until(() => !service.progress.working);
+      expect(analyzer.calls.where((c) => c == videoPath), hasLength(1));
+    },
+  );
+
+  test('says which files could not be measured and why', () async {
+    final (track, brokenPath) = await downloaded(1);
+    final (stuck, stuckPath) = await downloaded(2);
+    await downloaded(3);
+    analyzer.failures[brokenPath] = PlatformException(
+      code: 'ANALYZE_ERROR',
+      message: 'Decoder stalled',
+    );
+    analyzer.hanging.add(stuckPath);
+    final service = create();
+    service.setEnabled(true);
+    await _until(
+      () => service.progress.failed == 2 && !service.progress.working,
+    );
+    final failures = {for (final f in service.failures) f.trackId: f};
+    expect(failures.keys, unorderedEquals([track.id, stuck.id]));
+    expect(failures[track.id]!.path, brokenPath);
+    expect(failures[track.id]!.reason, 'Decoder stalled');
+    expect(failures[stuck.id]!.path, stuckPath);
+    expect(failures[stuck.id]!.reason, contains('No answer'));
+
+    service.measureNow();
+    expect(service.failures, isEmpty);
+  });
+
+  test('songs that failed this session are not work left', () {
+    expect(
+      const LoudnessProgress(measured: 7, total: 10, failed: 2).hasWorkLeft,
+      isTrue,
+    );
+    expect(
+      const LoudnessProgress(measured: 8, total: 10, failed: 2).hasWorkLeft,
+      isFalse,
+    );
+    expect(
+      const LoudnessProgress(measured: 10, total: 10).hasWorkLeft,
+      isFalse,
+    );
+  });
+
   test('a file replaced while it is read is not stored', () async {
     final (track, path) = await downloaded(1);
     analyzer.during = (path) {
@@ -361,7 +432,9 @@ void main() {
       expect(analyzer.calls, [stuckPath, otherPath]);
       expect(service.progress.failed, 1);
       expect(service.progress.total, 2);
-      expect(service.progress.hasWorkLeft, isTrue);
+      // Only the failed file is left: nothing more to do until it is tried
+      // again from the list of failures.
+      expect(service.progress.hasWorkLeft, isFalse);
       expect(await service.loudnessFor(other.id, otherPath), isNotNull);
     },
   );
@@ -376,6 +449,7 @@ void main() {
       () => service.progress.measured == 1 && !service.progress.working,
     );
     expect(service.progress.failed, 1);
+    expect(service.progress.hasWorkLeft, isFalse);
 
     analyzer.failures.clear();
     service.measureNow();
@@ -388,6 +462,92 @@ void main() {
     expect(analyzer.calls.where((c) => c == brokenPath), hasLength(2));
     expect(await service.loudnessFor(track.id, brokenPath), isNotNull);
     expect(service.progress.hasWorkLeft, isFalse);
+  });
+
+  test(
+    'a failed song that is deleted no longer hides the songs left',
+    () async {
+      final (broken, brokenPath) = await downloaded(1);
+      await downloaded(2);
+      analyzer.failures[brokenPath] = PlatformException(code: 'ANALYZE_ERROR');
+      var charging = true;
+      final service = create(isCharging: () async => charging);
+      service.setEnabled(true);
+      await _until(
+        () => service.progress.measured == 1 && !service.progress.working,
+      );
+      expect(service.progress.failed, 1);
+
+      // On battery the failed song is deleted and a new one downloads.
+      charging = false;
+      await db.deleteTracks([broken.id]);
+      final (_, newPath) = await downloaded(3);
+      service.rescan();
+      await _until(
+        () => service.progress.waitingForCharger,
+        reason: 'the new song waits for the charger',
+      );
+      expect(service.progress.total, 2);
+      expect(service.progress.measured, 1);
+      expect(service.progress.failed, 0);
+      expect(service.failures, isEmpty);
+      expect(service.progress.hasWorkLeft, isTrue, reason: 'Measure now');
+      expect(analyzer.calls, isNot(contains(newPath)));
+    },
+  );
+
+  test('a failed song whose file moved is measured at its new path', () async {
+    final (broken, brokenPath) = await downloaded(1);
+    await downloaded(2);
+    analyzer.failures[brokenPath] = PlatformException(code: 'ANALYZE_ERROR');
+    var charging = true;
+    final service = create(isCharging: () async => charging);
+    service.setEnabled(true);
+    await _until(
+      () => service.progress.measured == 1 && !service.progress.working,
+    );
+    expect(service.progress.failed, 1);
+
+    // On battery its playlist folder is renamed.
+    charging = false;
+    final moved = p.join(tempDir.path, '7_song.m4a');
+    File(brokenPath).renameSync(moved);
+    await db.updateTrackFilePaths({broken.id: moved});
+    service.rescan();
+    await _until(
+      () => service.progress.waitingForCharger,
+      reason: 'the moved song waits for the charger',
+    );
+    expect(service.progress.total, 2);
+    expect(service.progress.measured, 1);
+    expect(service.progress.failed, 0);
+    expect(service.failures, isEmpty);
+    expect(service.progress.hasWorkLeft, isTrue, reason: 'Measure now');
+
+    charging = true;
+    await _until(
+      () => service.progress.measured == 2,
+      reason: 'the moved song measured',
+    );
+    expect(await service.loudnessFor(broken.id, moved), isNotNull);
+  });
+
+  test('a failed song still in place stays failed after a rescan', () async {
+    final (_, brokenPath) = await downloaded(1);
+    await downloaded(2);
+    analyzer.failures[brokenPath] = PlatformException(code: 'ANALYZE_ERROR');
+    final service = create();
+    service.setEnabled(true);
+    await _until(
+      () => service.progress.measured == 1 && !service.progress.working,
+    );
+    service.rescan();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await _until(() => !service.progress.working);
+    expect(service.progress.failed, 1);
+    expect(service.failures.single.path, brokenPath);
+    expect(service.progress.hasWorkLeft, isFalse);
+    expect(analyzer.calls.where((c) => c == brokenPath), hasLength(1));
   });
 
   test('measuring starts again by itself after an error', () async {
@@ -575,6 +735,45 @@ void main() {
       messenger.setMockMethodCallHandler(channel, (call) async => null);
       expect(await platformIsPluggedIn(), isTrue);
     });
+
+    test(
+      "the plugin's NO_AUDIO answer reads as a file without audio",
+      () async {
+        messenger.setMockMethodCallHandler(
+          channel,
+          (call) async =>
+              throw PlatformException(
+                code: 'NO_AUDIO',
+                message: 'No audio track in /x.mp4',
+              ),
+        );
+        await expectLater(
+          const PlatformLoudnessAnalyzer().analyze('/x.mp4'),
+          throwsA(
+            isA<NoAudioTrackException>().having(
+              (e) => e.path,
+              'path',
+              '/x.mp4',
+            ),
+          ),
+        );
+
+        messenger.setMockMethodCallHandler(
+          channel,
+          (call) async => throw PlatformException(code: 'ANALYZE_ERROR'),
+        );
+        await expectLater(
+          const PlatformLoudnessAnalyzer().analyze('/x.mp4'),
+          throwsA(
+            isA<PlatformException>().having(
+              (e) => e.code,
+              'code',
+              'ANALYZE_ERROR',
+            ),
+          ),
+        );
+      },
+    );
   });
 
   test('reads the plugin reply leniently', () {

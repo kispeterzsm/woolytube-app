@@ -1095,6 +1095,11 @@ class YtDlpPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                     }
                 }
                 throw e
+            } catch (e: NoAudioTrackException) {
+                // Not an error: a video without sound. Dart stores it as
+                // silent, so it is not tried again.
+                Log.i(TAG, e.message ?: "No audio track: $path")
+                withContext(Dispatchers.Main) { result.error("NO_AUDIO", e.message, null) }
             } catch (e: Throwable) {
                 // Also an OutOfMemoryError or a codec Error: Dart gets an
                 // error instead of the whole process going down.

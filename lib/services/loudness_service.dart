@@ -14,9 +14,30 @@ import 'metadata_service.dart';
 
 /// Measures how loud a media file is.
 abstract interface class LoudnessAnalyzer {
-  /// Decodes the whole file at [path] and measures it. Throws when the file
-  /// cannot be decoded.
+  /// Decodes the whole file at [path] and measures it. Throws
+  /// [NoAudioTrackException] for a file without an audio track, and
+  /// something else when the file cannot be decoded.
   Future<MeasuredLoudness> analyze(String path);
+}
+
+/// Thrown by a [LoudnessAnalyzer] for a file that has no sound to measure
+/// (a video-only file).
+class NoAudioTrackException implements Exception {
+  final String path;
+
+  const NoAudioTrackException(this.path);
+
+  @override
+  String toString() => 'No audio track in $path';
+}
+
+/// A song file that could not be measured this session, and why.
+class LoudnessFailure {
+  final int trackId;
+  final String path;
+  final String reason;
+
+  const LoudnessFailure(this.trackId, this.path, this.reason);
 }
 
 /// Measures on the device with the yt-dlp plugin's decoder and EBU R128
@@ -28,10 +49,16 @@ class PlatformLoudnessAnalyzer implements LoudnessAnalyzer {
 
   @override
   Future<MeasuredLoudness> analyze(String path) async {
-    final result = await _channel.invokeMapMethod<String, Object?>(
-      'analyzeLoudness',
-      {'path': path},
-    );
+    final Map<String, Object?>? result;
+    try {
+      result = await _channel.invokeMapMethod<String, Object?>(
+        'analyzeLoudness',
+        {'path': path},
+      );
+    } on PlatformException catch (e) {
+      if (e.code == 'NO_AUDIO') throw NoAudioTrackException(path);
+      rethrow;
+    }
     if (result == null) throw StateError('No loudness result for $path');
     return measuredLoudnessFromMap(result);
   }
@@ -135,8 +162,9 @@ class LoudnessProgress {
 
   static const unknown = LoudnessProgress();
 
-  /// Songs left that could still be measured (or tried again).
-  bool get hasWorkLeft => measured < total;
+  /// Songs left that could still be measured; ones that failed this session
+  /// are not counted ("Measure now" from their list tries them again).
+  bool get hasWorkLeft => measured + failed < total;
 
   LoudnessProgress copyWith({
     int? measured,
@@ -265,7 +293,7 @@ _ScanResult _scanLibrary(
 /// modification time; a replaced or moved file is measured again.
 ///
 /// A file that does not answer within [analyzeTimeout] counts as failed,
-/// and an error anywhere restarts measuring after [retryAfterError], so
+/// a file without sound counts as measured (silent), and an error anywhere restarts measuring after [retryAfterError], so
 /// measuring never stays stuck for the rest of the session.
 class LoudnessService implements TrackLoudnessSource {
   LoudnessService(
@@ -315,9 +343,9 @@ class LoudnessService implements TrackLoudnessSource {
   /// The rest of the library still to measure; null until scanned.
   List<LoudnessJob>? _backlog;
 
-  /// Files that failed this session (by track), with the path that failed,
-  /// so a broken file is not decoded over and over.
-  final _failed = <int, String>{};
+  /// Files that failed this session (by track), with the path that failed
+  /// and why, so a broken file is not decoded over and over.
+  final _failed = <int, LoudnessFailure>{};
 
   final _measured = StreamController<LoudnessJob>.broadcast();
 
@@ -351,6 +379,9 @@ class LoudnessService implements TrackLoudnessSource {
   /// Progress of measuring the library.
   Stream<LoudnessProgress> get progressStream => _progress.stream.distinct();
   LoudnessProgress get progress => _progress.value;
+
+  /// Files that could not be measured this session, for the settings page.
+  List<LoudnessFailure> get failures => List.unmodifiable(_failed.values);
 
   bool get enabled => _enabled;
 
@@ -442,7 +473,7 @@ class LoudnessService implements TrackLoudnessSource {
     if (_disposed || !_enabled || files.isEmpty) return;
     final wanted = [
       for (final job in files)
-        if (_failed[job.trackId] != job.path) job,
+        if (_failed[job.trackId]?.path != job.path) job,
     ];
     _priority.removeWhere(wanted.contains);
     _priority.insertAll(0, wanted);
@@ -556,6 +587,15 @@ class LoudnessService implements TrackLoudnessSource {
       // Thrown away while scanning: scan again.
       if (generation != _scanGeneration) return _nextJob();
       backlog = _backlog = scan.todo;
+      // Forget failures of songs that were deleted or moved since: they
+      // would count against songs that still need measuring and hide
+      // "Measure now". A moved file is measured again at its new path.
+      _failed.removeWhere(
+        (trackId, failure) =>
+            !scan.todo.any(
+              (job) => job.trackId == trackId && job.path == failure.path,
+            ),
+      );
       final current = _progress.value;
       _progress.add(
         LoudnessProgress(
@@ -615,7 +655,7 @@ class LoudnessService implements TrackLoudnessSource {
   /// Whether [job]'s file exists and has no measurement of its current
   /// contents (a silent file's empty measurement counts as one).
   Future<bool> _needsMeasuring(LoudnessJob job) async {
-    if (_failed[job.trackId] == job.path) return false;
+    if (_failed[job.trackId]?.path == job.path) return false;
     final signature = await _signatureOf(job.path);
     if (signature == null) return false;
     final LoudnessMeasurement? row;
@@ -648,9 +688,14 @@ class LoudnessService implements TrackLoudnessSource {
   Future<void> _measure(LoudnessJob job) async {
     final before = await _signatureOf(job.path);
     if (before == null) return;
-    final MeasuredLoudness loudness;
+    MeasuredLoudness loudness;
     try {
       loudness = await _analyzer.analyze(job.path).timeout(_analyzeTimeout);
+    } on NoAudioTrackException {
+      // A video without sound: nothing to even out, and nothing a retry
+      // could change. Stored like a silent file so it counts as measured.
+      _log?.info('loudness: no audio track in ${job.path}, stored as silent');
+      loudness = const MeasuredLoudness();
     } on MissingPluginException {
       // Not on Android (or the plugin is missing): nothing can be measured.
       _platformMissing = true;
@@ -658,7 +703,11 @@ class LoudnessService implements TrackLoudnessSource {
       return;
     } catch (e) {
       // Also a file the plugin never answered for.
-      _failed[job.trackId] = job.path;
+      _failed[job.trackId] = LoudnessFailure(
+        job.trackId,
+        job.path,
+        _failureReason(e),
+      );
       _publish(failed: _failed.length);
       _log?.warn('loudness: could not measure ${job.path}: $e');
       return;
@@ -698,6 +747,13 @@ class LoudnessService implements TrackLoudnessSource {
     }
     if (!_measured.isClosed) _measured.add(job);
   }
+
+  /// Why [e] kept a file from being measured, in a few words.
+  String _failureReason(Object e) => switch (e) {
+    PlatformException(:final message, :final code) => message ?? code,
+    TimeoutException() => 'No answer after ${_analyzeTimeout.inMinutes} min',
+    _ => '$e',
+  };
 
   void _publish({
     int? failed,

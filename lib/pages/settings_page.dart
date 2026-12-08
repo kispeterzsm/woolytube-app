@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:intl/intl.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path/path.dart' as p;
 
 import '../providers/lifecycle_provider.dart';
 import '../providers/playback_providers.dart';
@@ -1613,9 +1614,13 @@ class _LoudnessProgressTile extends ConsumerWidget {
     } else {
       text = 'Measured ${progress.measured} of ${progress.total} songs';
     }
+    // The tile opens the list whenever something failed, so it says so in
+    // every state, not only once measuring stops.
     final failed =
-        progress.failed > 0 ? '${progress.failed} could not be measured. ' : '';
-    final String status;
+        progress.failed > 0
+            ? '${progress.failed} could not be measured. Tap to see which.'
+            : null;
+    final String? status;
     if (progress.waitingForLibrary) {
       status = 'Paused while files are moved or deleted.';
     } else if (progress.forced) {
@@ -1624,8 +1629,9 @@ class _LoudnessProgressTile extends ConsumerWidget {
       status =
           'The playing and next songs are measured right away; the rest '
           'of the library while the phone charges.';
-    } else if (progress.failed > 0 && !progress.working) {
-      status = 'Measure now tries them again.';
+    } else if (failed != null) {
+      // The failures say enough; the general note would add a third line.
+      status = null;
     } else {
       status =
           'Each song is measured once, in the background, while plane '
@@ -1636,7 +1642,8 @@ class _LoudnessProgressTile extends ConsumerWidget {
       dense: true,
       leading: const SizedBox(width: 24),
       title: Text(text),
-      subtitle: Text('$failed$status'),
+      subtitle: Text([failed, status].nonNulls.join(' ')),
+      onTap: progress.failed > 0 ? () => _showFailures(context, ref) : null,
       trailing:
           progress.forced
               ? TextButton(
@@ -1651,6 +1658,53 @@ class _LoudnessProgressTile extends ConsumerWidget {
                 child: const Text('Measure now'),
               )
               : null,
+    );
+  }
+
+  /// Lists the files that could not be measured this session, and why,
+  /// with "Try again".
+  void _showFailures(BuildContext context, WidgetRef ref) {
+    final failures = _readLoudness(ref)?.failures ?? const [];
+    if (failures.isEmpty) return;
+    showDialog<void>(
+      context: context,
+      builder:
+          (dialogContext) => AlertDialog(
+            key: const ValueKey('loudness-failures'),
+            title: const Text('Could not be measured'),
+            content: SizedBox(
+              width: double.maxFinite,
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final failure in failures)
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(p.basename(failure.path)),
+                      subtitle: Text(
+                        '${p.basename(p.dirname(failure.path))} · '
+                        '${failure.reason}',
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Close'),
+              ),
+              TextButton(
+                key: const ValueKey('loudness-failures-retry'),
+                onPressed: () {
+                  Navigator.pop(dialogContext);
+                  _measureNow(context, ref);
+                },
+                child: const Text('Try again'),
+              ),
+            ],
+          ),
     );
   }
 

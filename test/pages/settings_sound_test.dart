@@ -58,6 +58,10 @@ class _Player implements PlaybackService {
 class _Loudness implements LoudnessService {
   final calls = <String>[];
   bool? onlyWhileChargingValue;
+  List<LoudnessFailure> failuresValue = const [];
+
+  @override
+  List<LoudnessFailure> get failures => failuresValue;
 
   @override
   void measureNow() => calls.add('measureNow');
@@ -355,6 +359,14 @@ void main() {
   testWidgets('files that could not be measured are counted and retryable', (
     tester,
   ) async {
+    loudness.failuresValue = const [
+      LoudnessFailure(
+        1,
+        '/m/Inspiration/00025_luffy.mp4',
+        'No audio track in the file',
+      ),
+      LoudnessFailure(2, '/m/Mix/02_song.m4a', 'Decoder stalled'),
+    ];
     await player.setEvenOutVolume(true);
     await pumpSettings(
       tester,
@@ -362,10 +374,113 @@ void main() {
     );
     expect(find.text('Measured 8 of 10 songs'), findsOneWidget);
     expect(
-      find.text('2 could not be measured. Measure now tries them again.'),
+      find.text('2 could not be measured. Tap to see which.'),
       findsOneWidget,
     );
-    expect(find.text('Measure now'), findsOneWidget);
+    // Only failed files are left: no endless "Measure now".
+    expect(find.byKey(const ValueKey('loudness-measure-now')), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('loudness-progress')));
+    await tester.pumpAndSettle();
+    final dialog = find.byKey(const ValueKey('loudness-failures'));
+    expect(dialog, findsOneWidget);
+    expect(
+      find.descendant(of: dialog, matching: find.text('00025_luffy.mp4')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: dialog,
+        matching: find.text('Inspiration · No audio track in the file'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: dialog, matching: find.text('02_song.m4a')),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('loudness-failures-retry')));
+    await tester.pumpAndSettle();
+    expect(loudness.calls, ['measureNow']);
+    expect(dialog, findsNothing);
+  });
+
+  // The tile opens the list whenever something failed, so it says so in
+  // every state, not only once measuring stops.
+  for (final (name, progress) in const [
+    (
+      'while measuring',
+      LoudnessProgress(measured: 3, total: 10, failed: 1, working: true),
+    ),
+    (
+      'while waiting for the charger',
+      LoudnessProgress(
+        measured: 3,
+        total: 10,
+        failed: 1,
+        waitingForCharger: true,
+      ),
+    ),
+    (
+      'while measuring now',
+      LoudnessProgress(
+        measured: 3,
+        total: 10,
+        failed: 1,
+        working: true,
+        forced: true,
+      ),
+    ),
+    (
+      'while files are moved',
+      LoudnessProgress(
+        measured: 3,
+        total: 10,
+        failed: 1,
+        waitingForLibrary: true,
+      ),
+    ),
+  ]) {
+    testWidgets('failed files can be listed $name', (tester) async {
+      loudness.failuresValue = const [
+        LoudnessFailure(1, '/m/Mix/02_song.m4a', 'Decoder stalled'),
+      ];
+      await player.setEvenOutVolume(true);
+      await pumpSettings(tester, progress: progress);
+      expect(
+        find.textContaining('1 could not be measured. Tap to see which.'),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('loudness-progress')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('loudness-failures')), findsOneWidget);
+    });
+  }
+
+  testWidgets('without failures the tile offers no list', (tester) async {
+    await player.setEvenOutVolume(true);
+    await pumpSettings(
+      tester,
+      progress: const LoudnessProgress(measured: 3, total: 10, working: true),
+    );
+    expect(find.textContaining('Tap to see which'), findsNothing);
+    expect(
+      tester
+          .widget<ListTile>(find.byKey(const ValueKey('loudness-progress')))
+          .onTap,
+      isNull,
+    );
+  });
+
+  testWidgets('Measure now stays while unmeasured songs remain beside failed '
+      'ones', (tester) async {
+    await player.setEvenOutVolume(true);
+    await pumpSettings(
+      tester,
+      progress: const LoudnessProgress(measured: 7, total: 10, failed: 2),
+    );
+    expect(find.byKey(const ValueKey('loudness-measure-now')), findsOneWidget);
   });
 
   testWidgets('says when measuring waits for files being moved', (

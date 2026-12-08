@@ -11,6 +11,12 @@ import java.io.File
 import java.nio.ByteOrder
 
 /**
+ * The file at [path] has no audio track, such as a video without sound. There
+ * is nothing to measure, and trying again cannot change that.
+ */
+class NoAudioTrackException(path: String) : IllegalArgumentException("No audio track in $path")
+
+/**
  * Measures the loudness of a local media file's first audio track. All of it
  * is decoded at its own rate and channel count and streamed through a
  * [LoudnessMeter], so memory stays flat however long the file is.
@@ -64,7 +70,7 @@ object LoudnessAnalyzer {
                 }
             }
             if (trackIndex < 0 || format == null) {
-                throw IllegalArgumentException("No audio track in $path")
+                throw NoAudioTrackException(path)
             }
             val mime = format.getString(MediaFormat.KEY_MIME)!!
             extractor.selectTrack(trackIndex)
