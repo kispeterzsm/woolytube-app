@@ -2,6 +2,7 @@ import 'package:drift/drift.dart';
 
 import '../database/database.dart';
 import 'chapters.dart';
+import 'label_file_import.dart';
 import 'labels.dart';
 
 /// Refused label change, with a message for the owner.
@@ -496,6 +497,125 @@ class LabelService {
     }
     final tracks = await _db.tracksMentioningLabels(wanted);
     return itemsWithLabels(tracks, wanted, match: match);
+  }
+
+  /// What importing [file] would do now. Only an estimate: the import
+  /// itself matches again, on the library as it is then.
+  Future<LabelFilePlan> previewLabelFile(LabelFile file) async =>
+      (await _planFile(file)).plan;
+
+  /// Puts the labels of [file] on its files and chapters, making the labels
+  /// this library does not have yet (see [planLabelFile] for how entries
+  /// are matched).
+  ///
+  /// Only adds: no file or chapter loses a label, not even the uid of a
+  /// deleted label, and nothing but labels changes. One transaction, so a
+  /// stopped import leaves nothing half done, and the mirrors write the
+  /// folder files once.
+  Future<LabelFileResult> importLabelFile(LabelFile file) => _db.transaction(
+    () async {
+      // Matched again here, on fresh rows: a download, chapter fetch or
+      // song recognition that finished after the preview is respected.
+      final (:plan, :tracks) = await _planFile(file);
+      final uidByKey = {
+        for (final label in plan.reusedLabels)
+          labelNameKey(label.name): label.uid,
+      };
+      var order = await _db.nextLabelSortOrder();
+      final now = _clock();
+      for (final label in plan.newLabels) {
+        final uid = newLabelUid();
+        await _db.insertLabel(
+          LabelsCompanion.insert(
+            uid: uid,
+            name: label.name,
+            color: label.color,
+            sortOrder: Value(order++),
+            createdAt: now,
+            updatedAt: now,
+          ),
+        );
+        uidByKey[labelNameKey(label.name)] = uid;
+      }
+      List<String> uidsOf(Set<String> keys) => [
+        for (final key in keys)
+          if (uidByKey[key] case final uid?) uid,
+      ];
+
+      var filesLabelled = 0;
+      var chaptersLabelled = 0;
+      for (final trackId in {
+        ...plan.fileTargets.keys,
+        ...plan.chapterTargets.keys,
+      }) {
+        final track = tracks[trackId]!;
+        final fileKeys = plan.fileTargets[trackId];
+        if (fileKeys != null) {
+          // Unlike setLabelOnItems, uids of deleted labels stay.
+          final next = encodeLabelUids([
+            ...decodeLabelUids(track.labelUids),
+            ...uidsOf(fileKeys),
+          ]);
+          if (next != track.labelUids) {
+            await _db.setTrackLabelUids(trackId, next);
+            filesLabelled++;
+          }
+        }
+        final chapterKeys = plan.chapterTargets[trackId];
+        if (chapterKeys == null) continue;
+        final old = ChapterData.decode(track.chaptersJson);
+        var next = old;
+        for (final entry in chapterKeys.entries) {
+          final before = next;
+          next = next.withChapterLabels(entry.key, [
+            ...next.labelsOf(entry.key),
+            ...uidsOf(entry.value),
+          ]);
+          if (!identical(next, before)) chaptersLabelled++;
+        }
+        if (!identical(next, old)) await _db.writeTrackChapters(trackId, next);
+      }
+      return LabelFileResult(
+        labelsCreated: plan.newLabels.length,
+        filesLabelled: filesLabelled,
+        chaptersLabelled: chaptersLabelled,
+        alreadyLabelled: plan.filesAlready + plan.chaptersAlready,
+        skipped: plan.skipped,
+      );
+    },
+  );
+
+  /// [planLabelFile] on the library as it is, with the tracks it read by
+  /// id. Only the playlists the file names are read.
+  Future<({LabelFilePlan plan, Map<int, Track> tracks})> _planFile(
+    LabelFile file,
+  ) async {
+    final labels = await _db.getLabels();
+    final playlists = await _db.getAllPlaylists();
+    final named = <int, Playlist>{};
+    for (final name in {for (final item in file.items) item.playlist}) {
+      for (final playlist in labelFilePlaylists(name, playlists)) {
+        named[playlist.id] = playlist;
+      }
+    }
+    final tracksByPlaylist = <int, List<Track>>{};
+    final tracks = <int, Track>{};
+    for (final id in named.keys) {
+      final list = await _db.getTracksForPlaylist(id);
+      tracksByPlaylist[id] = list;
+      for (final track in list) {
+        tracks[track.id] = track;
+      }
+    }
+    return (
+      plan: planLabelFile(
+        file,
+        playlists: playlists,
+        tracksByPlaylist: tracksByPlaylist,
+        labels: labels,
+      ),
+      tracks: tracks,
+    );
   }
 
   Future<Set<String>> _inUseUids() async => {

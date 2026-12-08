@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -5,7 +7,9 @@ import 'package:woolytube/database/database.dart';
 import 'package:woolytube/pages/labels_page.dart';
 import 'package:woolytube/providers/providers.dart';
 import 'package:woolytube/services/chapters.dart';
+import 'package:woolytube/services/label_file_import.dart';
 import 'package:woolytube/services/label_service.dart';
+import 'package:woolytube/services/labels.dart';
 import 'package:woolytube/widgets/label_widgets.dart';
 
 import '../helpers/test_database.dart';
@@ -21,14 +25,20 @@ void main() {
 
   tearDown(() => db.close());
 
-  Future<void> pumpPage(WidgetTester tester) async {
+  Future<void> pumpPage(
+    WidgetTester tester, {
+    Future<String?> Function()? pickImportFile,
+  }) async {
     tester.view.physicalSize = const Size(411 * 3, 900 * 3);
     tester.view.devicePixelRatio = 3;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
       ProviderScope(
         overrides: [databaseProvider.overrideWithValue(db)],
-        child: MaterialApp(theme: ThemeData.dark(), home: const LabelsPage()),
+        child: MaterialApp(
+          theme: ThemeData.dark(),
+          home: LabelsPage(pickImportFile: pickImportFile),
+        ),
       ),
     );
     await tester.pumpAndSettle();
@@ -203,5 +213,145 @@ void main() {
     expect((await labels.labels()).single.uid, rock.uid);
     expect((await labels.usage())[rock.uid]?.files, 1);
     await unmount(tester);
+  });
+
+  group('import labels from file', () {
+    /// A file giving "Mix" file video-1 Rock and Synthwave, and a file
+    /// nowhere in the library Rock.
+    final text = jsonEncode({
+      'format': labelFileFormat,
+      'version': 1,
+      'labels': [
+        {'name': 'Rock', 'color': '#e57373'},
+        {'name': 'Synthwave', 'color': '#9575cd'},
+      ],
+      'items': [
+        {
+          'playlist': 'Mix',
+          'videoId': 'video-1',
+          'trackTitle': 'Song',
+          'labels': ['Rock', 'Synthwave'],
+        },
+        {
+          'playlist': 'Mix',
+          'videoId': 'gone',
+          'trackTitle': 'Lost song',
+          'labels': ['Rock'],
+        },
+      ],
+    });
+
+    Future<void> openImport(WidgetTester tester) async {
+      await tester.tap(find.byKey(const ValueKey('labels-menu')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('labels-import')));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('shows what it would do, then labels the files', (
+      tester,
+    ) async {
+      final playlist = await insertTestPlaylist(db, name: 'Mix');
+      final song = await insertTestTrack(
+        db,
+        playlistId: playlist.id,
+        title: 'Song',
+      );
+      await pumpPage(tester, pickImportFile: () async => text);
+      // The menu is there before any label is.
+      await openImport(tester);
+
+      expect(find.text('Import labels?'), findsOneWidget);
+      expect(find.text('New labels (2)'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('label-import-new')),
+          matching: find.text('Synthwave'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Files: 1 to label'), findsOneWidget);
+      expect(find.text('Chapters: 0 to label'), findsOneWidget);
+      expect(find.text('Not found: 1 (skipped)'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('label-import-skipped')));
+      await tester.pumpAndSettle();
+      expect(find.text('Lost song'), findsOneWidget);
+      expect(find.text('Mix · Not in this playlist'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('label-import-confirm')));
+      await tester.pumpAndSettle();
+      expect(find.text('Labels imported'), findsOneWidget);
+      expect(find.text('Made 2 new labels.'), findsOneWidget);
+      expect(find.text('Labelled 1 file.'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('label-import-done')));
+      await tester.pumpAndSettle();
+
+      final made = await labels.labels();
+      expect(made.map((l) => l.name), ['Rock', 'Synthwave']);
+      expect(
+        decodeLabelUids((await db.getTrack(song.id))!.labelUids),
+        made.map((l) => l.uid),
+      );
+      expect(find.text('Rock'), findsOneWidget);
+      expect(find.text('Synthwave'), findsOneWidget);
+      expect(find.text('1 file'), findsNWidgets(2));
+      await unmount(tester);
+    });
+
+    testWidgets('Cancel changes nothing', (tester) async {
+      final playlist = await insertTestPlaylist(db, name: 'Mix');
+      final song = await insertTestTrack(db, playlistId: playlist.id);
+      await pumpPage(tester, pickImportFile: () async => text);
+      await openImport(tester);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(find.text('Import labels?'), findsNothing);
+      expect(await labels.labels(), isEmpty);
+      expect((await db.getTrack(song.id))!.labelUids, isNull);
+      await unmount(tester);
+    });
+
+    testWidgets('a file that is not a labels file says so', (tester) async {
+      await pumpPage(
+        tester,
+        pickImportFile: () async => jsonEncode({'format': 'other'}),
+      );
+      await openImport(tester);
+      expect(find.text('Import labels?'), findsNothing);
+      expect(find.text('This is not a WoolyTube labels file.'), findsOneWidget);
+      await unmount(tester);
+    });
+
+    testWidgets('choosing nothing does nothing', (tester) async {
+      await pumpPage(tester, pickImportFile: () async => null);
+      await openImport(tester);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(SnackBar), findsNothing);
+      expect(await labels.labels(), isEmpty);
+      await unmount(tester);
+    });
+
+    testWidgets('a file with nothing new only offers Close', (tester) async {
+      final playlist = await insertTestPlaylist(db, name: 'Mix');
+      final song = await insertTestTrack(db, playlistId: playlist.id);
+      final rock = await labels.create('Rock', labelPalette[0].$2);
+      final synth = await labels.create('Synthwave', labelPalette[1].$2);
+      await labels.setTrackLabels(song.id, [rock.uid, synth.uid]);
+      await pumpPage(tester, pickImportFile: () async => text);
+      await openImport(tester);
+      expect(
+        find.text('Everything in this file is already labelled.'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Files: 0 to label · 1 already has these labels'),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('label-import-confirm')), findsNothing);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      await unmount(tester);
+    });
   });
 }

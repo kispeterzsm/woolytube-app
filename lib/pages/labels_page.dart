@@ -1,12 +1,17 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../database/database.dart';
 import '../providers/playback_providers.dart';
 import '../providers/providers.dart';
+import '../services/label_file_import.dart';
 import '../services/label_service.dart';
+import '../widgets/label_import_dialogs.dart';
 import '../widgets/label_widgets.dart';
 
 const _muted = Color(0xFF888888);
@@ -14,7 +19,11 @@ const _muted = Color(0xFF888888);
 /// The owner's labels: make, rename, recolor, reorder and delete them. The
 /// order here is the order of the label chips everywhere.
 class LabelsPage extends ConsumerStatefulWidget {
-  const LabelsPage({super.key});
+  const LabelsPage({super.key, @visibleForTesting this.pickImportFile});
+
+  /// Lets the owner choose a labels file and returns its text; null when
+  /// nothing was chosen. Tests replace the system file picker with it.
+  final Future<String?> Function()? pickImportFile;
 
   @override
   ConsumerState<LabelsPage> createState() => _LabelsPageState();
@@ -28,6 +37,9 @@ class _LabelsPageState extends ConsumerState<LabelsPage> {
   /// The order just dragged into place, shown until the saved order
   /// arrives.
   List<Label>? _dragged;
+
+  /// A labels file is being imported.
+  bool _importing = false;
 
   LabelService get _service => ref.read(labelServiceProvider);
 
@@ -135,6 +147,76 @@ class _LabelsPageState extends ConsumerState<LabelsPage> {
     );
   }
 
+  /// Lets the owner choose a labels file and returns its text; null when
+  /// nothing was chosen.
+  static Future<String?> _pickLabelFile() async {
+    // Any file: some file providers do not call a .json file JSON and
+    // would grey it out. What it holds is checked anyway.
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.any,
+      withData: false,
+    );
+    if (result == null || result.files.isEmpty) return null;
+    final picked = result.files.single;
+    if (picked.size > labelFileMaxBytes) {
+      throw const LabelFileException('This file is too big for a labels file.');
+    }
+    final path = picked.path;
+    if (path == null) {
+      throw const LabelFileException('Could not read the chosen file.');
+    }
+    try {
+      return utf8.decode(await File(path).readAsBytes());
+    } on FormatException {
+      throw const LabelFileException(
+        'This is not a labels file: it is not text.',
+      );
+    }
+  }
+
+  /// Puts the labels of a file the owner chooses on their files and
+  /// chapters, after showing what it would do.
+  Future<void> _importFromFile() async {
+    if (_importing) return;
+    // The result may outlive this page, like the Undo of a delete.
+    final messenger = ScaffoldMessenger.of(context);
+    final service = _service;
+    void show(String message) {
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(message)));
+    }
+
+    try {
+      final text = await (widget.pickImportFile ?? _pickLabelFile)();
+      if (text == null) return;
+      final file = LabelFile.parse(text);
+      final plan = await service.previewLabelFile(file);
+      if (!mounted) return;
+      final confirmed = await showLabelImportPreview(context, plan);
+      if (!confirmed || !mounted) return;
+      setState(() => _importing = true);
+      final LabelFileResult result;
+      try {
+        result = await service.importLabelFile(file);
+      } finally {
+        if (mounted) setState(() => _importing = false);
+      }
+      // labelsProvider says nothing when no label was made, so the counts
+      // are taken again here.
+      unawaited(_countUsage());
+      if (mounted) {
+        await showLabelImportResult(context, result);
+      } else {
+        show(labelImportResultText(result));
+      }
+    } on LabelFileException catch (e) {
+      show(e.message);
+    } catch (e) {
+      show('Could not import labels: $e');
+    }
+  }
+
   void _reorder(List<Label> labels, int from, int to) {
     final order = [...labels];
     if (to > from) to--;
@@ -168,7 +250,38 @@ class _LabelsPageState extends ConsumerState<LabelsPage> {
             tooltip: 'New label',
             onPressed: _create,
           ),
+          PopupMenuButton<String>(
+            key: const ValueKey('labels-menu'),
+            tooltip: 'More options',
+            color: const Color(0xFF2A2A2A),
+            onSelected: (value) {
+              switch (value) {
+                case 'import':
+                  unawaited(_importFromFile());
+              }
+            },
+            itemBuilder:
+                (_) => [
+                  PopupMenuItem(
+                    key: const ValueKey('labels-import'),
+                    value: 'import',
+                    enabled: !_importing,
+                    child: const ListTile(
+                      leading: Icon(Icons.file_open_outlined),
+                      title: Text('Import labels from file…'),
+                      contentPadding: EdgeInsets.zero,
+                    ),
+                  ),
+                ],
+          ),
         ],
+        bottom:
+            _importing
+                ? const PreferredSize(
+                  preferredSize: Size.fromHeight(2),
+                  child: LinearProgressIndicator(minHeight: 2),
+                )
+                : null,
       ),
       body:
           labels == null
