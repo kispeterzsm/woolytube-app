@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../pages/skip_segment_editor_page.dart';
 import '../player/player_widgets.dart';
 import '../providers/playback_providers.dart';
 import '../services/sponsorblock_service.dart';
@@ -71,6 +74,10 @@ Future<void> startSkipSegment(BuildContext context, WidgetRef ref) async {
 /// category (or to discard it) and saves it.
 Future<void> finishSkipSegment(BuildContext context, WidgetRef ref) async {
   final svc = ref.read(playbackServiceProvider);
+  // The file being marked (its own row, not a chapter shown as a track),
+  // for Fine-tune; read before the picker, which the track may change
+  // under.
+  final track = svc.currentItem?.track ?? svc.currentTrack;
   final category = await showModalBottomSheet<String>(
     context: context,
     backgroundColor: const Color(0xFF2A2A2A),
@@ -93,17 +100,44 @@ Future<void> finishSkipSegment(BuildContext context, WidgetRef ref) async {
   if (category == null) return;
 
   final result = await svc.markLocalSegmentBoundary(category);
-  if (context.mounted) {
-    _showSegmentMessage(
-      context,
-      result.error ??
-          'Segment saved as ${sponsorBlockCategoryLabels[category] ?? category}',
-    );
+  if (!context.mounted) return;
+  final error = result.error;
+  if (error != null) {
+    _showSegmentMessage(context, error);
+    return;
   }
+  _showSegmentMessage(
+    context,
+    'Segment saved as ${sponsorBlockCategoryLabels[category] ?? category}',
+    // Opens the full editor on the segment just marked, to fine-tune it.
+    action:
+        track == null || track.filePath == null
+            ? null
+            : SnackBarAction(
+              label: 'Fine-tune',
+              onPressed: () {
+                if (!context.mounted) return;
+                unawaited(
+                  openSkipSegmentEditor(
+                    context,
+                    ref,
+                    track,
+                    focusSegmentId: result.segmentId,
+                  ),
+                );
+              },
+            ),
+  );
 }
 
-void _showSegmentMessage(BuildContext context, String message) {
-  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+void _showSegmentMessage(
+  BuildContext context,
+  String message, {
+  SnackBarAction? action,
+}) {
+  ScaffoldMessenger.of(
+    context,
+  ).showSnackBar(SnackBar(content: Text(message), action: action));
 }
 
 /// Scrollable category selector shared by the audio and video segment marker.
@@ -112,23 +146,34 @@ void _showSegmentMessage(BuildContext context, String message) {
 /// video playback, where a full list of tiles does not fit onscreen.
 class SegmentCategoryPicker extends StatelessWidget {
   final ValueChanged<String> onCategorySelected;
-  final VoidCallback onDiscard;
+
+  /// Shows a Discard button ([discardLabel]) when set.
+  final VoidCallback? onDiscard;
+  final String title;
+
+  /// The category picked now, which gets a check mark.
+  final String? selected;
+  final String discardLabel;
 
   const SegmentCategoryPicker({
     super.key,
     required this.onCategorySelected,
-    required this.onDiscard,
+    this.onDiscard,
+    this.title = 'Segment category',
+    this.selected,
+    this.discardLabel = 'Discard segment',
   });
 
   @override
   Widget build(BuildContext context) {
+    final onDiscard = this.onDiscard;
     return Column(
       children: [
-        const Padding(
-          padding: EdgeInsets.all(16),
+        Padding(
+          padding: const EdgeInsets.all(16),
           child: Text(
-            'Segment category',
-            style: TextStyle(
+            title,
+            style: const TextStyle(
               color: Colors.white,
               fontSize: 16,
               fontWeight: FontWeight.w600,
@@ -144,22 +189,40 @@ class SegmentCategoryPicker extends StatelessWidget {
               final category = sponsorBlockCategories[index];
               return ListTile(
                 key: ValueKey('segment-category-$category'),
+                leading: Container(
+                  width: 14,
+                  height: 14,
+                  decoration: BoxDecoration(
+                    color: Color(
+                      sponsorBlockCategoryColors[category] ?? 0xFF888888,
+                    ),
+                    borderRadius: BorderRadius.circular(2),
+                    border: Border.all(color: const Color(0xFF555555)),
+                  ),
+                ),
                 title: Text(
                   sponsorBlockCategoryLabels[category] ?? category,
                   style: const TextStyle(color: Colors.white),
                 ),
+                trailing:
+                    category == selected
+                        ? const Icon(Icons.check, color: Color(0xFF2196F3))
+                        : null,
+                selected: category == selected,
                 onTap: () => onCategorySelected(category),
               );
             },
           ),
         ),
-        const Divider(height: 1, color: Color(0xFF444444)),
-        TextButton(
-          key: const ValueKey('discard-segment'),
-          style: TextButton.styleFrom(foregroundColor: Colors.redAccent),
-          onPressed: onDiscard,
-          child: const Text('Discard segment'),
-        ),
+        if (onDiscard != null) ...[
+          const Divider(height: 1, color: Color(0xFF444444)),
+          TextButton(
+            key: const ValueKey('discard-segment'),
+            style: TextButton.styleFrom(foregroundColor: Colors.redAccent),
+            onPressed: onDiscard,
+            child: Text(discardLabel),
+          ),
+        ],
       ],
     );
   }

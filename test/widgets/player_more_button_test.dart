@@ -1,12 +1,20 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:woolytube/database/database.dart';
+import 'package:woolytube/pages/skip_segment_editor_page.dart';
+import 'package:woolytube/player/player_shell.dart';
+import 'package:woolytube/providers/chapter_editor_providers.dart';
+import 'package:woolytube/providers/providers.dart';
 import 'package:woolytube/services/chapter_playback.dart';
 import 'package:woolytube/services/chapters.dart';
 
 import '../helpers/player_shell_harness.dart';
+import '../pages/chapter_editor_fakes.dart';
 
 const _chapter = MediaChapter(
   id: 'c2',
@@ -119,6 +127,79 @@ void main() {
     harness.pendingMark.add(null);
     await tester.pumpAndSettle();
     expect(find.text('More'), findsOneWidget);
+  });
+
+  testWidgets('Edit skip segments… opens the editor at the playing spot', (
+    tester,
+  ) async {
+    final previews = FakePreviewFactory();
+    final harness = await pumpPlayerShell(
+      tester,
+      withLibrary: true,
+      overrides: [
+        chapterPreviewPlayerFactoryProvider.overrideWithValue(previews.call),
+        waveformServiceProvider.overrideWithValue(fakeWaveforms()),
+      ],
+    );
+    // The editor plays the file itself, so it must be on disk.
+    final dir = Directory.systemTemp.createTempSync('woolytube-more-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final media = File('${dir.path}/song.m4a')..writeAsBytesSync([1, 2, 3]);
+    final db = ProviderScope.containerOf(
+      tester.element(find.byType(PlayerShell)),
+    ).read(databaseProvider);
+    await (db.update(db.tracks)..where(
+      (t) => t.id.equals(harness.audioTrack.id),
+    )).write(TracksCompanion(filePath: Value(media.path)));
+    _play(harness, harness.audioTrack.copyWith(filePath: Value(media.path)));
+    harness.position.add(const Duration(seconds: 42));
+    harness.shellState(tester).expand();
+    await tester.pumpAndSettle();
+    await _openMore(tester);
+    expect(find.text('Edit skip segments…'), findsOneWidget);
+    expect(
+      find.text('Fine-tune, hide or add the parts that are skipped'),
+      findsOneWidget,
+    );
+    final addY = tester.getCenter(_key('player-more-add-segment')).dy;
+    final editY = tester.getCenter(_key('player-more-edit-segments')).dy;
+    expect(editY, greaterThan(addY));
+
+    await tester.tap(_key('player-more-edit-segments'));
+    await tester.pumpAndSettle();
+    expect(_key('player-more-list'), findsNothing);
+    expect(find.byType(SkipSegmentEditorPage), findsOneWidget);
+    expect(find.text('No skip segments yet'), findsOneWidget);
+    expect(
+      tester
+          .widget<Text>(_key('editor-top-playhead'))
+          .textSpan!
+          .toPlainText(includePlaceholders: false),
+      '0:42.000',
+    );
+  });
+
+  testWidgets('Edit skip segments… is off without a file', (tester) async {
+    final harness = await _openPanel(tester);
+    _play(harness, harness.audioTrack.copyWith(filePath: const Value(null)));
+    await tester.pumpAndSettle();
+    await _openMore(tester);
+    final tile = tester.widget<ListTile>(_key('player-more-edit-segments'));
+    expect(tile.enabled, isFalse);
+  });
+
+  testWidgets('a saved segment offers Fine-tune', (tester) async {
+    final harness = await _openPanel(tester);
+    await _openMore(tester);
+    await tester.tap(find.text('Add skip segment'));
+    await tester.pumpAndSettle();
+    harness.position.add(const Duration(seconds: 50));
+    await tester.tap(find.text('End segment'));
+    await tester.pumpAndSettle();
+    await tester.tap(_key('segment-category-sponsor'));
+    await tester.pumpAndSettle();
+    expect(find.text('Segment saved as Sponsor'), findsOneWidget);
+    expect(find.widgetWithText(SnackBarAction, 'Fine-tune'), findsOneWidget);
   });
 
   testWidgets('a running sleep timer shows as a dot on More', (tester) async {

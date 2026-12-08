@@ -3,19 +3,20 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
-import '../../services/chapter_draft.dart';
 import 'editor_style.dart';
 
-/// The whole file as one bar: chapters coloured by where they came from,
-/// gaps hatched, every boundary as a tick, the boundary being edited
-/// highlighted and the preview playhead as a line.
+/// The whole file as one bar: chapters (or skip segments) as coloured
+/// spans, gaps hatched, every boundary as a tick, the boundary being edited
+/// highlighted and the preview playhead as a line. A point span (a
+/// highlight) is a thin bar.
 ///
 /// A tap near a boundary selects it; a tap elsewhere (or a drag) moves the
 /// playhead there.
 class ChapterOverviewStrip extends StatefulWidget {
   const ChapterOverviewStrip({
     super.key,
-    required this.chapters,
+    required this.spans,
+    this.hatchGaps = true,
     required this.edgesMs,
     required this.durationMs,
     required this.selectedIndex,
@@ -25,9 +26,13 @@ class ChapterOverviewStrip extends StatefulWidget {
     required this.onSeek,
   });
 
-  final List<DraftChapter> chapters;
+  final List<EditorSpan> spans;
 
-  /// Every boundary's position, in the order of `ChapterDraft.edges`.
+  /// Hatches the stretches no span covers ("no chapter here"). Off, they
+  /// are plain track, as for skip segments, where most of a file has none.
+  final bool hatchGaps;
+
+  /// Every boundary's position, in the order of the editor's edges.
   final List<int> edgesMs;
   final int durationMs;
 
@@ -105,7 +110,8 @@ class _ChapterOverviewStripState extends State<ChapterOverviewStrip> {
             width: double.infinity,
             child: CustomPaint(
               painter: _OverviewPainter(
-                chapters: widget.chapters,
+                spans: widget.spans,
+                hatchGaps: widget.hatchGaps,
                 edgesMs: widget.edgesMs,
                 durationMs: widget.durationMs,
                 selectedIndex: widget.selectedIndex,
@@ -123,7 +129,8 @@ class _ChapterOverviewStripState extends State<ChapterOverviewStrip> {
 
 class _OverviewPainter extends CustomPainter {
   _OverviewPainter({
-    required this.chapters,
+    required this.spans,
+    required this.hatchGaps,
     required this.edgesMs,
     required this.durationMs,
     required this.selectedIndex,
@@ -132,7 +139,8 @@ class _OverviewPainter extends CustomPainter {
     required this.lensSpanMs,
   }) : super(repaint: Listenable.merge([playhead, scrub]));
 
-  final List<DraftChapter> chapters;
+  final List<EditorSpan> spans;
+  final bool hatchGaps;
   final List<int> edgesMs;
   final int durationMs;
   final int? selectedIndex;
@@ -149,22 +157,35 @@ class _OverviewPainter extends CustomPainter {
     final clip = RRect.fromRectAndRadius(bar, const Radius.circular(6));
     canvas.save();
     canvas.clipRRect(clip);
-    _hatch(canvas, bar);
+    if (hatchGaps) {
+      _hatch(canvas, bar);
+    } else {
+      canvas.drawRect(bar, Paint()..color = EditorColors.track);
+    }
     if (durationMs <= 0) {
       canvas.restore();
       return;
     }
     double x(int ms) => ms / durationMs * size.width;
 
-    for (final (i, c) in chapters.indexed) {
-      final rect = Rect.fromLTRB(x(c.startMs), bar.top, x(c.endMs), bar.bottom);
-      canvas.drawRect(rect, Paint()..color = EditorColors.chapter(c.origin, i));
+    for (final s in spans) {
+      if (s.point) continue;
+      final rect = Rect.fromLTRB(x(s.startMs), bar.top, x(s.endMs), bar.bottom);
+      canvas.drawRect(rect, Paint()..color = s.color);
     }
     final tick = Paint()..color = const Color(0xCC1E1E1E);
     for (final ms in edgesMs) {
       canvas.drawRect(
         Rect.fromLTWH(x(ms) - 0.75, bar.top, 1.5, bar.height),
         tick,
+      );
+    }
+    // Points over the ticks, so a highlight stays visible.
+    for (final s in spans) {
+      if (!s.point) continue;
+      canvas.drawRect(
+        Rect.fromLTWH(x(s.startMs) - 1.5, bar.top, 3, bar.height),
+        Paint()..color = s.color,
       );
     }
     canvas.restore();
@@ -233,7 +254,8 @@ class _OverviewPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_OverviewPainter old) =>
-      !identical(old.chapters, chapters) ||
+      !listEquals(old.spans, spans) ||
+      old.hatchGaps != hatchGaps ||
       !listEquals(old.edgesMs, edgesMs) ||
       old.durationMs != durationMs ||
       old.selectedIndex != selectedIndex ||

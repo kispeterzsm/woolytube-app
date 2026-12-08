@@ -46,6 +46,21 @@ class FakePlayback implements PlaybackService {
   Duration get duration => harness.duration.value;
 
   @override
+  PlaybackItem? get currentItem => harness.item.value;
+
+  @override
+  Stream<PlaybackItem?> get currentItemStream => harness.item.stream;
+
+  @override
+  Stream<Duration> get positionStream => harness.position.stream;
+
+  @override
+  Track? get currentTrack => harness.track.value;
+
+  @override
+  Duration get sourceDuration => harness.duration.value;
+
+  @override
   Future<void> togglePlayPause() async => toggleCalls++;
 
   @override

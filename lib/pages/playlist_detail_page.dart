@@ -29,7 +29,6 @@ import '../services/lyrics/lyrics_models.dart';
 import '../services/media_thumbnail_service.dart';
 import '../services/playlist_service.dart';
 import '../services/playlist_summary.dart';
-import '../services/sponsorblock_service.dart';
 import '../services/track_search.dart';
 import '../services/track_status_labels.dart';
 import '../services/video_quality.dart';
@@ -43,6 +42,7 @@ import '../widgets/video_quality_picker.dart';
 import 'chapters_page.dart';
 import 'lyrics_page.dart';
 import 'playlist_settings_page.dart';
+import 'skip_segment_editor_page.dart';
 import '../services/track_title.dart';
 
 part 'playlist_detail/track_row.dart';

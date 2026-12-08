@@ -25,6 +25,9 @@ class FakePreviewPlayer implements ChapterPreviewPlayer {
 
   /// The rest position asked for with each of [ranges].
   final rests = <int?>[];
+
+  /// The jump (from, to) asked for with each of [ranges].
+  final jumps = <(int?, int?)>[];
   final seeks = <int>[];
 
   /// The seeks that parked the playhead.
@@ -119,12 +122,15 @@ class FakePreviewPlayer implements ChapterPreviewPlayer {
     int? endMs,
     bool loop = false,
     int? restMs,
+    int? jumpFromMs,
+    int? jumpToMs,
   }) async {
     _command();
     await ensureOpen();
     final range = (startMs: startMs, endMs: endMs, loop: loop);
     ranges.add(range);
     rests.add(restMs);
+    jumps.add((jumpFromMs, jumpToMs));
     _rest = restMs;
     position = startMs;
     _setRange(range);

@@ -156,6 +156,127 @@ void main() {
     });
   });
 
+  test('a jump skips its stretch once, then the range ends and rests', () {
+    fakeAsync((async) {
+      final p = preview(async);
+      p.playRange(
+        10000,
+        endMs: 20000,
+        restMs: 14000,
+        jumpFromMs: 12000,
+        jumpToMs: 16000,
+      );
+      async.flushMicrotasks();
+      expect(player.seeks, [const Duration(seconds: 10)]);
+      player.tick(const Duration(milliseconds: 11990));
+      async.flushMicrotasks();
+      expect(player.seeks, [
+        const Duration(seconds: 10),
+        const Duration(seconds: 16),
+      ]);
+      expect(p.isPlaying, isTrue, reason: 'it plays on past the jump');
+      expect(p.activeRange?.endMs, 20000);
+      // A report near the old spot after the jump does not jump again.
+      player.tick(const Duration(milliseconds: 17000));
+      async.flushMicrotasks();
+      expect(player.seeks, hasLength(2));
+      player.tick(const Duration(milliseconds: 19990));
+      async.flushMicrotasks();
+      expect(p.isPlaying, isFalse);
+      expect(player.seeks.last, const Duration(seconds: 14));
+      expect(p.positionMs, 14000);
+      expect(p.parked, isTrue);
+    });
+  });
+
+  test('the stop timer reaches the jump without position reports', () {
+    fakeAsync((async) {
+      final p = preview(async);
+      p.playRange(10000, endMs: 20000, jumpFromMs: 10800, jumpToMs: 15000);
+      async.flushMicrotasks();
+      async.elapse(const Duration(milliseconds: 820));
+      expect(player.seeks.last, const Duration(seconds: 15));
+      expect(p.isPlaying, isTrue);
+    });
+  });
+
+  test('a loop jumps again every time round', () {
+    fakeAsync((async) {
+      final p = preview(async);
+      p.playRange(
+        10000,
+        endMs: 20000,
+        loop: true,
+        jumpFromMs: 12000,
+        jumpToMs: 16000,
+      );
+      async.flushMicrotasks();
+      player.tick(const Duration(milliseconds: 11990));
+      async.flushMicrotasks();
+      player.tick(const Duration(milliseconds: 19990));
+      async.flushMicrotasks();
+      player.tick(const Duration(milliseconds: 11990));
+      async.flushMicrotasks();
+      expect(player.seeks, [
+        const Duration(seconds: 10),
+        const Duration(seconds: 16),
+        const Duration(seconds: 10),
+        const Duration(seconds: 16),
+      ]);
+      expect(p.isPlaying, isTrue);
+      expect(player.pauses, 0);
+    });
+  });
+
+  test('a jump past the end of the file lands on the end and stops', () {
+    fakeAsync((async) {
+      final p = preview(async);
+      // An outro from SponsorBlock ends after the decoded file (10 min).
+      p.playRange(
+        596000,
+        endMs: 600021,
+        restMs: 598000,
+        jumpFromMs: 598000,
+        jumpToMs: 600021,
+      );
+      async.flushMicrotasks();
+      expect(p.activeRange?.endMs, 600000);
+      player.tick(const Duration(milliseconds: 597990));
+      async.flushMicrotasks();
+      expect(
+        player.seeks,
+        contains(const Duration(minutes: 10)),
+        reason: 'it jumps over the outro instead of playing it',
+      );
+      async.elapse(const Duration(milliseconds: 100));
+      expect(p.isPlaying, isFalse);
+      expect(player.seeks.last, const Duration(milliseconds: 598000));
+      expect(p.positionMs, 598000);
+      expect(p.parked, isTrue);
+    });
+  });
+
+  test('a jump outside the range is ignored', () {
+    fakeAsync((async) {
+      final p = preview(async);
+      p.playRange(10000, endMs: 12000, jumpFromMs: 9000, jumpToMs: 11000);
+      async.flushMicrotasks();
+      player.tick(const Duration(milliseconds: 11990));
+      async.flushMicrotasks();
+      expect(player.seeks, [
+        const Duration(seconds: 10),
+        const Duration(seconds: 12),
+      ]);
+      expect(p.isPlaying, isFalse);
+      // A new range forgets the old jump.
+      p.playRange(30000, endMs: 34000);
+      async.flushMicrotasks();
+      player.tick(const Duration(milliseconds: 33990));
+      async.flushMicrotasks();
+      expect(player.seeks.last, const Duration(seconds: 34));
+    });
+  });
+
   test('ranges are clamped to the file', () {
     fakeAsync((async) {
       final p = preview(async);

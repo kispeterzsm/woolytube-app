@@ -66,6 +66,11 @@ class ChapterPreviewPlayer {
   int? _restMs;
   bool _parked = false;
 
+  /// A stretch the active range jumps over, as playback skips a segment,
+  /// and whether it has jumped yet (this time round, with a loop).
+  ({int fromMs, int toMs})? _jump;
+  bool _jumped = false;
+
   /// A seek whose position has not been reported yet.
   int? _seekTarget;
   int _seekAt = 0;
@@ -230,10 +235,10 @@ class ChapterPreviewPlayer {
     _reportedAt = now;
     _position.add(ms);
     final range = _range.value;
-    final end = range?.endMs;
+    final end = _stopTarget;
     if (range != null && end != null && isPlaying) {
       if (ms >= end - _stopEarlyMs) {
-        _onEnd(_generation);
+        _onStop(_generation);
       } else {
         _armStop(_generation);
       }
@@ -262,11 +267,19 @@ class ChapterPreviewPlayer {
   /// there, with the playhead resting on [restMs] (the boundary being
   /// listened to), or on [endMs] without one; [parked] is then true. With
   /// [loop] it starts over at [startMs] instead.
+  ///
+  /// With [jumpFromMs] and [jumpToMs] (both, and `start < jumpFrom <
+  /// jumpTo`) it jumps from the one to the other on the way, as playback
+  /// skips a segment, once per time round. A jump to or past the end
+  /// (a segment can end a little after the decoded file does) lands on
+  /// the end and finishes the range, as playback's skip to the end does.
   Future<void> playRange(
     int startMs, {
     int? endMs,
     bool loop = false,
     int? restMs,
+    int? jumpFromMs,
+    int? jumpToMs,
   }) async {
     final generation = _newCommand();
     await _pauseMain();
@@ -284,6 +297,13 @@ class ChapterPreviewPlayer {
       return;
     }
     _restMs = rest;
+    final jumpTo = jumpToMs == null ? null : min(jumpToMs, end ?? length);
+    if (jumpFromMs != null &&
+        jumpTo != null &&
+        start < jumpFromMs &&
+        jumpFromMs < jumpTo) {
+      _jump = (fromMs: jumpFromMs, toMs: jumpTo);
+    }
     _range.add((startMs: start, endMs: end, loop: loop));
     await _seek(start, settle: true);
     if (generation != _generation) return;
@@ -367,6 +387,8 @@ class ChapterPreviewPlayer {
     _stopTimer = null;
     _parked = false;
     _restMs = null;
+    _jump = null;
+    _jumped = false;
     if (!_disposed && _range.value != null) _range.add(null);
     return ++_generation;
   }
@@ -445,19 +467,46 @@ class ChapterPreviewPlayer {
     }
   }
 
+  /// Where the active range stops next: the start of its jump while it
+  /// has not jumped, else its end (null: the end of the file).
+  int? get _stopTarget {
+    final range = _range.value;
+    if (range == null) return null;
+    final jump = _jump;
+    return jump != null && !_jumped ? jump.fromMs : range.endMs;
+  }
+
   void _armStop(int generation) {
-    final end = _range.value?.endMs;
+    final end = _stopTarget;
     if (end == null || generation != _generation || !isPlaying) return;
     _stopTimer?.cancel();
     final remaining = end - _rawPositionMs;
     if (remaining <= _stopEarlyMs) {
-      _onEnd(generation);
+      _onStop(generation);
       return;
     }
     _stopTimer = Timer(Duration(milliseconds: remaining), () {
       if (generation != _generation) return;
       _armStop(generation);
     });
+  }
+
+  /// The range reached its next stop: the jump, or its end.
+  void _onStop(int generation) {
+    final jump = _jump;
+    if (jump != null && !_jumped) {
+      unawaited(_doJump(generation, jump.toMs));
+    } else {
+      _onEnd(generation);
+    }
+  }
+
+  Future<void> _doJump(int generation, int toMs) async {
+    if (_disposed || generation != _generation) return;
+    _stopTimer?.cancel();
+    _jumped = true;
+    await _seek(toMs, settle: true);
+    if (generation == _generation) _armStop(generation);
   }
 
   /// The range (or the file) reached its end.
@@ -478,6 +527,7 @@ class ChapterPreviewPlayer {
   }
 
   Future<void> _restartLoop(int generation, PreviewRange range) async {
+    _jumped = false;
     await _seek(range.startMs, settle: true);
     if (generation != _generation) return;
     if (!isPlaying) await _player?.play();

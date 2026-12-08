@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/database.dart';
 import '../pages/lyrics_page.dart';
 import '../pages/playlist_detail_page.dart';
+import '../pages/skip_segment_editor_page.dart';
 import '../player/player_layout.dart';
 import '../player/player_shell.dart';
 import '../player/player_widgets.dart';
@@ -222,6 +223,20 @@ List<Widget> _moreTiles(
                 // the tap.
                 unawaited(startSkipSegment(hostContext, hostRef));
                 close();
+              },
+    ),
+    tile(
+      key: const ValueKey('player-more-edit-segments'),
+      icon: Icons.bookmarks,
+      title: 'Edit skip segments…',
+      subtitle: 'Fine-tune, hide or add the parts that are skipped',
+      onTap:
+          track == null || track.filePath == null
+              ? null
+              : () {
+                close();
+                // Opens on the segment playing now, at the player's spot.
+                unawaited(openSkipSegmentEditor(hostContext, hostRef, track));
               },
     ),
     tile(

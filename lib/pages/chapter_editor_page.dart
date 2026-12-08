@@ -2,26 +2,22 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../database/database.dart';
 import '../providers/chapter_editor_providers.dart';
 import '../services/chapter_draft.dart';
-import '../services/chapter_preview_player.dart';
 import '../services/chapters.dart';
-import '../services/waveform_service.dart';
+import '../widgets/chapter_editor/editor_controls.dart';
 import '../widgets/chapter_editor/editor_style.dart';
+import '../widgets/chapter_editor/editor_transport.dart';
 import '../widgets/chapter_editor/overview_strip.dart';
 import '../widgets/chapter_editor/waveform_lens.dart';
 import '../services/track_title.dart';
 
 /// What the listen buttons play around a boundary.
 enum _Listen { end, across, start }
-
-/// The playhead and the player's state at one moment.
-typedef _TapState = ({int ms, bool playing, bool parked, bool known});
 
 /// Edits one file's chapter list while listening: pick a boundary, hear
 /// the audio on either side of it, and move it by dragging the waveform,
@@ -88,7 +84,9 @@ class ChapterEditorPage extends ConsumerStatefulWidget {
 }
 
 class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
-    with SingleTickerProviderStateMixin {
+    with
+        SingleTickerProviderStateMixin,
+        EditorTransportMixin<ChapterEditorPage, _Listen> {
   // Kept for the app session, like a tool's settings.
   static bool _dragHintSeen = false;
   static bool _autoReplay = true;
@@ -98,15 +96,6 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
   static const _leads = [2000, 4000, 8000];
   static const _zooms = [2000, 8000, 30000];
   static const _nudges = [-1000, -100, -10, 10, 100, 1000];
-
-  /// A "Set here" this soon after playback started on the boundary ("Hear
-  /// start", "Play" from a resting playhead, "Play its start") is a
-  /// reaction to the music starting, not to the change.
-  static const _reactionGuardMs = 600;
-
-  /// How long after a preview stopped by itself a tap still gets told it
-  /// came too late, instead of being ignored.
-  static const _lateTapMs = 700;
 
   late ChapterDraft _draft;
   late List<DraftEdge> _edges;
@@ -122,45 +111,6 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
   /// Where the selected boundary is while a drag or a held nudge moves it.
   /// Committed (one undo step) when the finger lifts.
   int? _pendingMs;
-
-  String? _path;
-  ChapterPreviewPlayer? _preview;
-  WaveformService? _waveforms;
-  String? _playerError;
-  final _subscriptions = <StreamSubscription<Object?>>[];
-
-  /// The preview playhead, smooth while playing. Only the widgets that draw
-  /// it listen, so the page does not rebuild every frame.
-  final _playhead = ValueNotifier<int>(0);
-  late final Ticker _ticker;
-  bool _playing = false;
-  bool _playheadKnown = false;
-
-  /// Where the playhead was put (the app player's spot on opening, or a
-  /// seek) while the preview is not there yet: until its file is open,
-  /// which can take seconds, the preview's position reads 0.
-  int? _seekPendingMs;
-
-  /// The playhead, and the player's state, when a finger went down on Set
-  /// here or Split here. A tap counts when the finger lifts, 60–120 ms after
-  /// it touched, by when a preview may already have stopped.
-  _TapState? _down;
-  int _downAt = 0;
-  final _clock = Stopwatch()..start();
-
-  /// Where playback last started: a preview's start, a resume or a seek.
-  int? _playFromMs;
-
-  /// A preview stopped by itself less than [_lateTapMs] ago.
-  bool _endedRecently = false;
-  Timer? _endedTimer;
-
-  _Listen _lastMode = _Listen.start;
-  _Listen? _requestedMode;
-  _Listen? _activeMode;
-  int _rangeRequests = 0;
-  bool _loop = false;
-  Timer? _replayTimer;
 
   int? _quietMs;
   int? _quietFor;
@@ -190,140 +140,36 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
     _durationKnown = (widget.durationMs ?? 0) > 0;
     _initialById = {for (final c in widget.initial) c.id: c};
     _selectInitial();
-    _ticker = createTicker((_) => _setPlayhead(_preview?.positionMs ?? 0));
-    _waveforms = ref.read(waveformServiceProvider);
-    final path = _path = resolveTrackMediaPath(widget.track);
-    if (path == null) {
-      _playerError = 'The file is missing, so it cannot be played here.';
-    } else {
-      final preview =
-          _preview = ref.read(chapterPreviewPlayerFactoryProvider)(path);
-      _listenTo(preview);
-      unawaited(_open());
-      final playingAt = widget.playingAtMs;
-      if (playingAt != null) {
-        // The playhead starts where the app's player is: Play goes on from
-        // there, and Set here moves the boundary there. A failed open is
-        // shown by _open.
-        _setPlayhead(playingAt);
-        _playheadKnown = true;
-        _seekPendingMs = playingAt;
-        unawaited(_seekToPending());
-      }
-    }
+    lastMode = _Listen.start;
+    initTransport(
+      makePreview: ref.read(chapterPreviewPlayerFactoryProvider),
+      waveforms: ref.read(waveformServiceProvider),
+      path: resolveTrackMediaPath(widget.track),
+      playingAtMs: widget.playingAtMs,
+    );
     _refreshQuiet();
   }
 
   @override
   void dispose() {
-    _replayTimer?.cancel();
-    _endedTimer?.cancel();
-    _ticker.dispose();
-    for (final s in _subscriptions) {
-      unawaited(s.cancel());
-    }
-    final preview = _preview;
-    _preview = null;
-    if (preview != null) unawaited(preview.dispose());
-    _playhead.dispose();
+    disposeTransport();
     _scroll.dispose();
     super.dispose();
   }
 
   // ---------------------------------------------------------------- player
 
-  void _listenTo(ChapterPreviewPlayer preview) {
-    _subscriptions.addAll([
-      preview.playingStream.listen((playing) {
-        if (!mounted) return;
-        _endedTimer?.cancel();
-        _endedRecently = false;
-        if (playing) {
-          _playheadKnown = true;
-          // Playing, the preview is open and where it plays from.
-          _seekPendingMs = null;
-          if (!_ticker.isActive) unawaited(_ticker.start());
-        } else {
-          _ticker.stop();
-          _setPlayhead(preview.positionMs);
-          if (preview.parked) {
-            // A preview stopped by itself. Keep Set here lit a moment so a
-            // tap that just missed it is told so, then rebuild without it.
-            _endedRecently = true;
-            _endedTimer = Timer(const Duration(milliseconds: _lateTapMs), () {
-              if (mounted) setState(() => _endedRecently = false);
-            });
-          }
-        }
-        setState(() => _playing = playing);
-      }),
-      preview.positionMsStream.listen((_) {
-        if (!_playing && mounted) {
-          _setPlayhead(_seekPendingMs ?? preview.positionMs);
-        }
-      }),
-      preview.durationStream.listen(_useDuration),
-      preview.activeRangeStream.listen((range) {
-        if (!mounted) return;
-        // A new preview first clears the old range; keep the button lit.
-        if (range == null && _rangeRequests > 0) return;
-        setState(() => _activeMode = range == null ? null : _requestedMode);
-      }),
-    ]);
-  }
+  @override
+  int get transportDurationMs => _draft.durationMs;
 
-  Future<void> _open() async {
-    final preview = _preview;
-    if (preview == null) return;
-    try {
-      await preview.ensureOpen();
-    } on StateError catch (e) {
-      if (!mounted) return;
-      setState(
-        () =>
-            _playerError =
-                e.message == 'Could not open the file'
-                    ? 'Could not open the file, so listening is not '
-                        'available.'
-                    : e.message,
-      );
-      return;
-    }
-    if (!mounted) return;
-    _useDuration(preview.duration);
-  }
+  @override
+  bool get autoReplay => _autoReplay;
 
-  Future<void> _retryOpen() async {
-    setState(() => _playerError = null);
-    await _open();
-    if (mounted && _playerError == null) await _seekToPending();
-  }
+  @override
+  Future<void> replayLastListen() => _listen(lastMode, restart: true);
 
-  /// Moves the preview to [_seekPendingMs]. A failed open is shown by
-  /// [_open], and Retry seeks again.
-  Future<void> _seekToPending() async {
-    final preview = _preview;
-    final at = _seekPendingMs;
-    if (preview == null || at == null) return;
-    try {
-      await preview.seek(at);
-    } catch (_) {
-      return;
-    }
-    if (mounted) _seekLanded(preview);
-  }
-
-  /// Forgets [_seekPendingMs] once the preview is there. It stays when the
-  /// seek failed or another command overtook it before the file opened.
-  void _seekLanded(ChapterPreviewPlayer preview) {
-    final at = _seekPendingMs;
-    if (at == null) return;
-    final length = preview.duration.inMilliseconds;
-    final target = length > 0 ? min(at, length) : at;
-    if ((preview.positionMs - target).abs() <= 5) _seekPendingMs = null;
-  }
-
-  void _useDuration(Duration duration) {
+  @override
+  void onPreviewDuration(Duration duration) {
     final ms = duration.inMilliseconds;
     if (!mounted || ms <= 0) return;
     if (ms == _draft.durationMs) {
@@ -336,8 +182,6 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
     });
   }
 
-  void _setPlayhead(int ms) => _playhead.value = ms;
-
   /// The file's length, which sets the clock format of every time shown
   /// (h:mm:ss for an hour or more), so they all read alike.
   int get _fileMs => _draft.durationMs;
@@ -346,125 +190,14 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
 
   String _preciseTime(int ms) => preciseTime(ms, fileMs: _fileMs);
 
-  int get _playheadMs =>
-      _seekPendingMs ?? _preview?.positionMs ?? _playhead.value;
-
-  _TapState get _tapStateNow => (
-    ms: _playheadMs,
-    playing: _playing,
-    parked: _preview?.parked ?? false,
-    known: _playheadKnown,
-  );
-
-  void _captureDown() {
-    _down = _tapStateNow;
-    _downAt = _clock.elapsedMilliseconds;
-  }
-
-  /// The finger lifted or left without a tap: forget it once the tap (if
-  /// any) has been handled, so Set here does not stay lit for it.
-  void _releaseDown() {
-    scheduleMicrotask(() {
-      if (mounted && _down != null) setState(() => _down = null);
-    });
-  }
-
-  bool get _downFresh => _clock.elapsedMilliseconds - _downAt < 1000;
-
-  /// The playhead and the player's state when the finger touched, if that
-  /// was just now; else as they are now.
-  _TapState _tapped() {
-    final down = _down;
-    _down = null;
-    return down != null && _downFresh ? down : _tapStateNow;
-  }
-
-  /// Whether the playhead was somewhere the user put it: playing, or paused
-  /// by them, by a seek or a scrub. Not after a preview ended, when it
-  /// rests on the boundary.
-  static bool _chosen(_TapState tap) =>
-      tap.playing || (tap.known && !tap.parked);
-
-  bool get _playheadChosen => _chosen(_tapStateNow);
-
-  /// A finger is on Set here since a moment when the playhead was chosen;
-  /// the button stays lit for it even if the preview stops before it lifts.
-  bool get _downPending {
-    final down = _down;
-    return down != null && _chosen(down) && _downFresh;
-  }
-
-  /// A preview stopped by itself just now.
-  bool get _justEnded => _endedRecently && (_preview?.parked ?? false);
-
-  static const _lateTapMessage =
-      'Too late – the preview had already stopped. Tap while it plays; Play '
-      'across plays on past the boundary.';
-
-  /// Whether a tap at [at] during playback came too soon after playback
-  /// started on the boundary [edge] to be a reaction to the change.
-  bool _reactsToStart(DraftEdge edge, int at) {
-    final from = _playFromMs;
-    return from != null &&
-        (edge.ms - from).abs() <= 50 &&
-        at >= from &&
-        at - from < _reactionGuardMs;
-  }
-
-  /// Runs a preview command, showing why it failed.
-  Future<void> _guard(Future<void> Function() action) async {
-    try {
-      await action();
-    } on StateError catch (e) {
-      _message(
-        e.message == 'Could not open the file'
-            ? 'Could not open the file to play it.'
-            : e.message,
-      );
-    }
-  }
-
-  Future<void> _playRange(
-    int startMs,
-    int endMs, {
-    _Listen? mode,
-    int? restMs,
-  }) async {
-    final preview = _preview;
-    if (preview == null) return;
-    _replayTimer?.cancel();
-    _requestedMode = mode;
-    if (mode != null) _lastMode = mode;
-    _playheadKnown = true;
-    _playFromMs = max(0, startMs);
-    _seekPendingMs = null;
-    setState(() => _activeMode = mode);
-    _rangeRequests++;
-    try {
-      await _guard(
-        () => preview.playRange(
-          max(0, startMs),
-          endMs: endMs,
-          loop: mode != null && _loop,
-          restMs: restMs,
-        ),
-      );
-    } finally {
-      _rangeRequests--;
-    }
-    if (mounted && preview.activeRange == null && !_playing) {
-      setState(() => _activeMode = null);
-    }
-  }
-
   /// Plays around the selected boundary. Tapping the button that is
   /// playing stops it, unless [restart].
   Future<void> _listen(_Listen mode, {bool restart = false}) async {
-    final preview = _preview;
+    final preview = this.preview;
     final edge = _edge;
     if (preview == null || edge == null) return;
-    if (!restart && _activeMode == mode && _playing) {
-      _replayTimer?.cancel();
+    if (!restart && activeMode == mode && playing) {
+      replayTimer?.cancel();
       await preview.pause();
       return;
     }
@@ -476,54 +209,7 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
       _Listen.start => (at, at + lead),
     };
     // Rests on the boundary afterwards, not where the preview stopped.
-    await _playRange(start, end, mode: mode, restMs: at);
-  }
-
-  /// After a change, plays the last listen mode again so the new position
-  /// can be heard right away.
-  void _scheduleReplay() {
-    if (!_autoReplay || _preview == null || _playerError != null) return;
-    _replayTimer?.cancel();
-    _replayTimer = Timer(const Duration(milliseconds: 180), () {
-      if (mounted) unawaited(_listen(_lastMode, restart: true));
-    });
-  }
-
-  Future<void> _togglePlay() async {
-    final preview = _preview;
-    if (preview == null) return;
-    _replayTimer?.cancel();
-    if (_playing) {
-      await preview.pause();
-      return;
-    }
-    _requestedMode = null;
-    _playheadKnown = true;
-    final pending = _seekPendingMs;
-    if (pending != null) {
-      // The preview is not where the playhead is yet (its file is still
-      // opening): Play goes on from the playhead, not from 0.
-      await _guard(() => preview.seek(pending));
-      if (!mounted) return;
-      _seekLanded(preview);
-      if (_seekPendingMs != null) return;
-    }
-    _playFromMs = preview.positionMs;
-    await _guard(preview.play);
-  }
-
-  Future<void> _seek(int ms) async {
-    final preview = _preview;
-    if (preview == null) return;
-    _replayTimer?.cancel();
-    _requestedMode = null;
-    final target = max(0, min(ms, _draft.durationMs));
-    _playFromMs = target;
-    _seekPendingMs = target;
-    setState(() => _playheadKnown = true);
-    _setPlayhead(target);
-    await _guard(() => preview.seek(target));
-    if (mounted) _seekLanded(preview);
+    await playRange(start, end, mode: mode, restMs: at);
   }
 
   // ------------------------------------------------------------ selection
@@ -562,7 +248,7 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
   }
 
   void _select(DraftEdge edge, {bool scrollUp = false}) {
-    _replayTimer?.cancel();
+    replayTimer?.cancel();
     setState(() {
       _selectedKey = edge.key;
       _selectedHint = edge.ms;
@@ -636,44 +322,23 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
       next,
       select: next.edgeByKey(edge.key) ?? next.nearestEdge(target),
     );
-    _followBoundary(from, target, park: parkPlayhead);
-    if (replay) _scheduleReplay();
+    followBoundary(from, target, park: parkPlayhead);
+    if (replay) scheduleReplay();
     return true;
-  }
-
-  /// Keeps the playhead with a boundary that moved from [from] to [to]: a
-  /// preview resting on [from] rests on [to] instead, and with [park] a
-  /// paused playhead moves there (so a later Set here cannot undo the
-  /// move).
-  void _followBoundary(int from, int to, {required bool park}) {
-    final preview = _preview;
-    if (preview == null || _playerError != null) return;
-    if (preview.activeRange != null) {
-      if (preview.restMs == from) preview.moveRest(to);
-      return;
-    }
-    if (!park || _playing || _rangeRequests > 0) return;
-    _setPlayhead(to);
-    _seekPendingMs = to;
-    unawaited(
-      _guard(() => preview.seek(to, park: true)).then((_) {
-        if (mounted) _seekLanded(preview);
-      }),
-    );
   }
 
   void _nudge(int deltaMs) {
     final edge = _edge;
     if (edge == null) return;
     if (!_moveTo(edge.ms + deltaMs)) {
-      _message('This boundary cannot move further that way.');
+      showMessage('This boundary cannot move further that way.');
     }
   }
 
   void _holdStart() {
     final edge = _edge;
     if (edge == null) return;
-    _replayTimer?.cancel();
+    replayTimer?.cancel();
     setState(() => _pendingMs = edge.ms);
   }
 
@@ -700,7 +365,7 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
   }
 
   void _dragStart() {
-    _replayTimer?.cancel();
+    replayTimer?.cancel();
     final edge = _edge;
     setState(() {
       _dragHintSeen = true;
@@ -710,18 +375,18 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
 
   void _setHere() {
     final edge = _edge;
-    final preview = _preview;
+    final preview = this.preview;
     if (edge == null || preview == null) return;
-    final tap = _tapped();
+    final tap = takeTap();
     final at = tap.ms;
-    if (!_chosen(tap)) {
+    if (!EditorTransportMixin.isChosen(tap)) {
       // Lit only for a tap that just missed a preview, or a stale finger.
       setState(() {});
-      if (_justEnded) _message(_lateTapMessage);
+      if (justEnded) showMessage(EditorTransportMixin.lateTapMessage);
       return;
     }
-    if (tap.playing && _reactsToStart(edge, at)) {
-      _message(
+    if (tap.playing && reactsToStart(edge.ms, at)) {
+      showMessage(
         'Tap when you hear the change – use Play across to start a little '
         'before it.',
       );
@@ -735,31 +400,31 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
     // The button may have stayed lit only for this finger.
     if (!moved) setState(() {});
     if ((target - at).abs() > 50) {
-      _message(
+      showMessage(
         'Moved as far as it can go: chapters are at least 1 second long '
         'and cannot overlap.',
       );
     } else if (!moved) {
-      _message('The boundary is already here.');
+      showMessage('The boundary is already here.');
     }
   }
 
   void _split() {
-    final tap = _tapped();
+    final tap = takeTap();
     final at = tap.ms;
     // After a preview the playhead rests on a boundary: nothing to split.
     // A finger that went down while it played still counts.
     if (!tap.playing && tap.parked) {
-      _message(
-        _justEnded
-            ? _lateTapMessage
+      showMessage(
+        justEnded
+            ? EditorTransportMixin.lateTapMessage
             : 'Play, then tap Split here where a new chapter starts.',
       );
       return;
     }
     final next = _draft.splitAt(at);
     if (identical(next, _draft)) {
-      _message(
+      showMessage(
         at >= _draft.durationMs
             ? 'This is the end of the file.'
             : 'Too close to a boundary: every chapter is at least 1 second '
@@ -784,7 +449,7 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
   /// A message with Undo, which only applies while [after] is still the
   /// latest change.
   void _offerUndo(ChapterDraft after, String text) {
-    _message(
+    showMessage(
       text,
       action: SnackBarAction(
         label: 'Undo',
@@ -800,7 +465,7 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
     if (edge == null) return;
     final ms = await showDialog<int>(
       context: context,
-      builder: (_) => _TimeDialog(initialMs: edge.ms, fileMs: _fileMs),
+      builder: (_) => BoundaryTimeDialog(initialMs: edge.ms, fileMs: _fileMs),
     );
     if (ms == null || !mounted) return;
     final now = _edge;
@@ -808,7 +473,7 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
     final target = _draft.clampEdge(now, ms);
     _moveTo(target);
     if (target != ms) {
-      _message(
+      showMessage(
         'Moved to ${_preciseTime(target)}, as close as it can go: chapters '
         'are at least 1 second long and cannot overlap.',
       );
@@ -902,8 +567,8 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
   /// quiet".
   void _refreshQuiet() {
     final edge = _edge;
-    final path = _path;
-    final service = _waveforms;
+    final path = mediaPath;
+    final service = waveforms;
     if (edge == null || path == null || service == null) {
       _quietMs = _quietFor = null;
       _quietLoading = false;
@@ -927,10 +592,10 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
 
   Future<void> _save() async {
     if (_saving) return;
-    _replayTimer?.cancel();
+    replayTimer?.cancel();
     setState(() => _saving = true);
     try {
-      unawaited(_preview?.pause());
+      unawaited(preview?.pause());
       // Editing goes on while saving; only this list counts as saved.
       final saving = _draft.chapters;
       final result = _draft.toChapters();
@@ -952,9 +617,11 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
         _draft = _draft.markSaved(saving);
         _initialById = {for (final c in result) c.id: c};
       });
-      _message(saved ? 'Chapters saved.' : 'Already saved: nothing changed.');
+      showMessage(
+        saved ? 'Chapters saved.' : 'Already saved: nothing changed.',
+      );
     } catch (error) {
-      _message(
+      showMessage(
         error is FormatException
             ? error.message
             : error is StateError
@@ -987,19 +654,6 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
           ),
     );
     if (discard == true && mounted) Navigator.of(context).pop(_savedAny);
-  }
-
-  void _message(String text, {SnackBarAction? action}) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(text),
-          action: action,
-          duration: const Duration(seconds: 3),
-        ),
-      );
   }
 
   // ---------------------------------------------------------------- build
@@ -1045,7 +699,7 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
         i == edgeIndex && liveMs != null ? liveMs : e.ms,
     ];
     final dirty = _draft.dirty;
-    final canListen = _preview != null && _playerError == null;
+    final canListen = preview != null && playerError == null;
 
     return PopScope(
       // Back is ignored while saving. After a save, the page pops itself
@@ -1080,7 +734,7 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
                 // it plays, scrubs, seeks or nudges. It starts where the
                 // app's player was when the editor opened on this file.
                 ValueListenableBuilder<int>(
-                  valueListenable: _playhead,
+                  valueListenable: playhead,
                   builder:
                       (context, ms, _) => Text.rich(
                         TextSpan(
@@ -1144,22 +798,22 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
         bottomNavigationBar: _transportBar(canListen),
         body: Column(
           children: [
-            if (_playerError != null)
-              _Banner(
-                text: _playerError!,
-                onRetry: _preview == null ? null : _retryOpen,
+            if (playerError != null)
+              EditorBanner(
+                text: playerError!,
+                onRetry: preview == null ? null : retryOpen,
               ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
               child: ChapterOverviewStrip(
-                chapters: shown,
+                spans: chapterSpans(shown),
                 edgesMs: edgesMs,
                 durationMs: _draft.durationMs,
                 selectedIndex: edgeIndex,
-                playhead: _playhead,
+                playhead: playhead,
                 lensSpanMs: _spanMs,
                 onSelectEdge: (i) => _select(_edges[i]),
-                onSeek: _seek,
+                onSeek: seekTo,
               ),
             ),
             _Legend(chapters: _draft.chapters),
@@ -1171,7 +825,7 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
                   if (_draft.chapters.isEmpty)
                     _EmptyState(
                       durationKnown: _draft.durationMs >= 1000,
-                      openFailed: _playerError != null,
+                      openFailed: playerError != null,
                       onStart: _startFromScratch,
                     )
                   else if (edge != null && liveMs != null)
@@ -1200,8 +854,8 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
     final snapTo = quiet == null ? null : _draft.clampEdge(edge, quiet);
     final snapDelta = snapTo == null ? null : snapTo - edge.ms;
     final theme = Theme.of(context);
-    final chosen = _playheadChosen;
-    final canSetHere = canListen && (chosen || _downPending || _justEnded);
+    final chosen = playheadChosen;
+    final canSetHere = canListen && (chosen || downPending || justEnded);
 
     return Card(
       key: const ValueKey('editor-focus'),
@@ -1265,32 +919,34 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
                 ),
               ],
             ),
-            _EdgeLabels(
+            EdgeLabels(
+              leftCaption: left != null ? 'Ends' : 'Before',
               left:
                   left?.title ??
                   (edge.ms <= 0 ? 'Start of the file' : 'No chapter'),
+              leftEmphasis: left != null,
+              rightCaption: right != null ? 'Starts' : 'After',
               right:
                   right?.title ??
                   (edge.ms >= _draft.durationMs
                       ? 'End of the file'
                       : 'No chapter'),
-              leftIsChapter: left != null,
-              rightIsChapter: right != null,
+              rightEmphasis: right != null,
             ),
             const SizedBox(height: 8),
             WaveformLens(
-              waveforms: _waveforms,
-              path: _path,
+              waveforms: waveforms,
+              path: mediaPath,
               centerMs: liveMs,
               spanMs: _spanMs,
               durationMs: _draft.durationMs,
-              chapters: shown,
+              spans: chapterSpans(shown),
               otherEdgesMs: [
                 for (final e in _edges)
                   if (e != edge) e.ms,
               ],
               originalMs: original,
-              playhead: _playhead,
+              playhead: playhead,
               showHint: !_dragHintSeen,
               onDragStart: _dragStart,
               onDrag: _dragTo,
@@ -1409,12 +1065,12 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
                 ]) ...[
                   if (mode != _Listen.end) const SizedBox(width: 6),
                   Expanded(
-                    child: _ListenButton(
+                    child: ListenButton(
                       key: ValueKey(key),
                       icon: icon,
                       label: label,
-                      active: _activeMode == mode,
-                      playing: _activeMode == mode && _playing,
+                      active: activeMode == mode,
+                      playing: activeMode == mode && playing,
                       onTap: canListen ? () => _listen(mode) : null,
                     ),
                   ),
@@ -1442,8 +1098,8 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
                   key: const ValueKey('editor-loop'),
                   label: const Text('Loop'),
                   visualDensity: VisualDensity.compact,
-                  selected: _loop,
-                  onSelected: (value) => setState(() => _loop = value),
+                  selected: loop,
+                  onSelected: (value) => setState(() => loop = value),
                 ),
                 FilterChip(
                   key: const ValueKey('editor-auto-replay'),
@@ -1461,12 +1117,12 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
                 for (final (i, delta) in _nudges.indexed) ...[
                   if (i > 0) const SizedBox(width: 4),
                   Expanded(
-                    child: _NudgeButton(
+                    child: NudgeButton(
                       key: ValueKey('editor-nudge-$delta'),
-                      label: _nudgeLabel(delta),
+                      label: nudgeLabel(delta),
                       tooltip:
                           '${delta < 0 ? 'Earlier' : 'Later'} by '
-                          '${_nudgeLabel(delta.abs())}; hold to repeat',
+                          '${nudgeLabel(delta.abs())}; hold to repeat',
                       onTap: () => _nudge(delta),
                       onHoldStart: _holdStart,
                       onHoldStep: () => _holdStep(delta),
@@ -1481,9 +1137,9 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
               children: [
                 Expanded(
                   child: Listener(
-                    onPointerDown: (_) => _captureDown(),
-                    onPointerUp: (_) => _releaseDown(),
-                    onPointerCancel: (_) => _releaseDown(),
+                    onPointerDown: (_) => captureDown(),
+                    onPointerUp: (_) => releaseDown(),
+                    onPointerCancel: (_) => releaseDown(),
                     child: OutlinedButton.icon(
                       key: const ValueKey('editor-set-here'),
                       style: OutlinedButton.styleFrom(
@@ -1508,7 +1164,7 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
                                 ? 'Needs the file to play'
                                 : !chosen
                                 ? 'Play, then tap when you hear the change'
-                                : _playing
+                                : playing
                                 ? 'Tap when you hear the change'
                                 : 'Moves it to the playhead',
                             key: const ValueKey('editor-set-here-hint'),
@@ -1564,16 +1220,6 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
         ),
       ),
     );
-  }
-
-  static String _nudgeLabel(int ms) {
-    final sign = ms < 0 ? '−' : '+';
-    final abs = ms.abs();
-    return abs >= 1000
-        ? '$sign${abs ~/ 1000} s'
-        : abs >= 100
-        ? '$sign${abs / 1000} s'
-        : '$sign$abs ms';
   }
 
   List<Widget> _chapterList(DraftEdge? edge) {
@@ -1674,9 +1320,9 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
               SizedBox(
                 width: 30,
                 child: ValueListenableBuilder<int>(
-                  valueListenable: _playhead,
+                  valueListenable: playhead,
                   builder: (context, ms, _) {
-                    final here = _playing && ms >= c.startMs && ms < c.endMs;
+                    final here = playing && ms >= c.startMs && ms < c.endMs;
                     return here
                         ? const Icon(
                           Icons.graphic_eq,
@@ -1727,9 +1373,9 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
                       spacing: 6,
                       runSpacing: 4,
                       children: [
-                        _Badge(text: originName(c.origin), color: color),
+                        EditorBadge(text: originName(c.origin), color: color),
                         if (c.edited)
-                          const _Badge(
+                          const EditorBadge(
                             text: 'edited',
                             color: Color(0xFF9E9E9E),
                           ),
@@ -1753,8 +1399,8 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
                 key: ValueKey('editor-row-play-${c.id}'),
                 tooltip: 'Play its start',
                 onPressed:
-                    _preview != null && _playerError == null
-                        ? () => _playRange(
+                    preview != null && playerError == null
+                        ? () => playRange(
                           c.startMs,
                           c.startMs + _leadMs * 2,
                           restMs: c.startMs,
@@ -1812,27 +1458,27 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
               IconButton(
                 key: const ValueKey('editor-back-5'),
                 tooltip: 'Back 5 seconds',
-                onPressed: canListen ? () => _seek(_playheadMs - 5000) : null,
+                onPressed: canListen ? () => seekTo(playheadMs - 5000) : null,
                 icon: const Icon(Icons.replay_5),
               ),
               IconButton.filled(
                 key: const ValueKey('editor-play-pause'),
-                tooltip: _playing ? 'Pause' : 'Play from here',
+                tooltip: playing ? 'Pause' : 'Play from here',
                 iconSize: 30,
-                onPressed: canListen ? _togglePlay : null,
-                icon: Icon(_playing ? Icons.pause : Icons.play_arrow),
+                onPressed: canListen ? togglePlay : null,
+                icon: Icon(playing ? Icons.pause : Icons.play_arrow),
               ),
               IconButton(
                 key: const ValueKey('editor-forward-5'),
                 tooltip: 'Forward 5 seconds',
-                onPressed: canListen ? () => _seek(_playheadMs + 5000) : null,
+                onPressed: canListen ? () => seekTo(playheadMs + 5000) : null,
                 icon: const Icon(Icons.forward_5),
               ),
               const SizedBox(width: 4),
               Expanded(
                 flex: 2,
                 child: ValueListenableBuilder<int>(
-                  valueListenable: _playhead,
+                  valueListenable: playhead,
                   builder:
                       (context, ms, _) => Column(
                         mainAxisSize: MainAxisSize.min,
@@ -1869,9 +1515,9 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
               Flexible(
                 flex: 3,
                 child: Listener(
-                  onPointerDown: (_) => _captureDown(),
-                  onPointerUp: (_) => _releaseDown(),
-                  onPointerCancel: (_) => _releaseDown(),
+                  onPointerDown: (_) => captureDown(),
+                  onPointerUp: (_) => releaseDown(),
+                  onPointerCancel: (_) => releaseDown(),
                   child: FilledButton.tonalIcon(
                     key: const ValueKey('editor-split'),
                     style: FilledButton.styleFrom(
@@ -1890,36 +1536,6 @@ class _ChapterEditorPageState extends ConsumerState<ChapterEditorPage>
             ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _Banner extends StatelessWidget {
-  const _Banner({required this.text, this.onRetry});
-
-  final String text;
-  final VoidCallback? onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      color: const Color(0xFF3A2E1E),
-      padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
-      child: Row(
-        children: [
-          const Icon(Icons.info_outline, size: 18, color: Color(0xFFFFB74D)),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              text,
-              style: const TextStyle(color: Color(0xFFDDDDDD), fontSize: 13),
-            ),
-          ),
-          if (onRetry != null)
-            TextButton(onPressed: onRetry, child: const Text('Retry')),
-        ],
       ),
     );
   }
@@ -1992,81 +1608,6 @@ class _Legend extends StatelessWidget {
   }
 }
 
-class _EdgeLabels extends StatelessWidget {
-  const _EdgeLabels({
-    required this.left,
-    required this.right,
-    required this.leftIsChapter,
-    required this.rightIsChapter,
-  });
-
-  final String left;
-  final String right;
-  final bool leftIsChapter;
-  final bool rightIsChapter;
-
-  @override
-  Widget build(BuildContext context) {
-    Widget side(String caption, String title, bool chapter, TextAlign align) =>
-        Column(
-          crossAxisAlignment:
-              align == TextAlign.end
-                  ? CrossAxisAlignment.end
-                  : CrossAxisAlignment.start,
-          children: [
-            Text(
-              caption,
-              style: const TextStyle(color: EditorColors.muted, fontSize: 11),
-            ),
-            Text(
-              title,
-              textAlign: align,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: chapter ? FontWeight.w500 : null,
-                color: chapter ? Colors.white : EditorColors.muted,
-                fontStyle: chapter ? null : FontStyle.italic,
-              ),
-            ),
-          ],
-        );
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: side(
-              leftIsChapter ? 'Ends' : 'Before',
-              left,
-              leftIsChapter,
-              TextAlign.end,
-            ),
-          ),
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-            child: Icon(
-              Icons.vertical_align_center,
-              size: 20,
-              color: EditorColors.boundary,
-            ),
-          ),
-          Expanded(
-            child: side(
-              rightIsChapter ? 'Starts' : 'After',
-              right,
-              rightIsChapter,
-              TextAlign.start,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class _EmptyState extends StatelessWidget {
   const _EmptyState({
     required this.durationKnown,
@@ -2127,244 +1668,6 @@ class _EmptyState extends StatelessWidget {
       ),
     );
   }
-}
-
-class _Badge extends StatelessWidget {
-  const _Badge({required this.text, required this.color});
-
-  final String text;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.18),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: color.withValues(alpha: 0.5)),
-      ),
-      child: Text(
-        text,
-        style: TextStyle(
-          color: Color.lerp(color, Colors.white, 0.4),
-          fontSize: 11,
-        ),
-      ),
-    );
-  }
-}
-
-/// A big listen button: icon over label, lit while it plays.
-class _ListenButton extends StatelessWidget {
-  const _ListenButton({
-    super.key,
-    required this.icon,
-    required this.label,
-    required this.active,
-    required this.playing,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String label;
-  final bool active;
-  final bool playing;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final enabled = onTap != null;
-    final foreground =
-        !enabled
-            ? const Color(0xFF666666)
-            : active
-            ? EditorColors.boundary
-            : Colors.white;
-    return Material(
-      color:
-          active
-              ? EditorColors.boundary.withValues(alpha: 0.16)
-              : EditorColors.track,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(
-          color: active ? EditorColors.boundary : Colors.transparent,
-        ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: SizedBox(
-          height: 62,
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(playing ? Icons.stop : icon, color: foreground),
-              const SizedBox(height: 4),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    label,
-                    style: TextStyle(color: foreground, fontSize: 13),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// A nudge button: a tap moves once, holding it keeps moving.
-class _NudgeButton extends StatefulWidget {
-  const _NudgeButton({
-    super.key,
-    required this.label,
-    required this.tooltip,
-    required this.onTap,
-    required this.onHoldStart,
-    required this.onHoldStep,
-    required this.onHoldEnd,
-  });
-
-  final String label;
-  final String tooltip;
-  final VoidCallback onTap;
-  final VoidCallback onHoldStart;
-  final VoidCallback onHoldStep;
-  final VoidCallback onHoldEnd;
-
-  @override
-  State<_NudgeButton> createState() => _NudgeButtonState();
-}
-
-class _NudgeButtonState extends State<_NudgeButton> {
-  Timer? _repeat;
-
-  @override
-  void dispose() {
-    _repeat?.cancel();
-    super.dispose();
-  }
-
-  void _start() {
-    widget.onHoldStart();
-    widget.onHoldStep();
-    _repeat = Timer.periodic(
-      const Duration(milliseconds: 90),
-      (_) => widget.onHoldStep(),
-    );
-  }
-
-  void _stop() {
-    if (_repeat == null) return;
-    _repeat?.cancel();
-    _repeat = null;
-    widget.onHoldEnd();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: widget.tooltip,
-      excludeFromSemantics: true,
-      child: GestureDetector(
-        onLongPressStart: (_) => _start(),
-        onLongPressEnd: (_) => _stop(),
-        onLongPressCancel: _stop,
-        child: Material(
-          color: EditorColors.track,
-          borderRadius: BorderRadius.circular(10),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: widget.onTap,
-            child: SizedBox(
-              height: 46,
-              child: Center(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 2),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      widget.label,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                        fontFeatures: tabularFigures,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _TimeDialog extends StatefulWidget {
-  const _TimeDialog({required this.initialMs, required this.fileMs});
-
-  final int initialMs;
-
-  /// The file's length, for the format of the time.
-  final int fileMs;
-
-  @override
-  State<_TimeDialog> createState() => _TimeDialogState();
-}
-
-class _TimeDialogState extends State<_TimeDialog> {
-  late final _controller = TextEditingController(
-    text: preciseTime(widget.initialMs, fileMs: widget.fileMs),
-  );
-  String? _error;
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    final ms = parseChapterTimestamp(_controller.text);
-    if (ms == null) {
-      setState(() => _error = 'Use minutes:seconds, like 3:25.250');
-      return;
-    }
-    Navigator.pop(context, ms);
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Boundary time'),
-    content: TextField(
-      key: const ValueKey('editor-time-field'),
-      controller: _controller,
-      autofocus: true,
-      keyboardType: TextInputType.datetime,
-      onSubmitted: (_) => _submit(),
-      decoration: InputDecoration(
-        labelText: 'Time (m:ss.mmm or h:mm:ss.mmm)',
-        errorText: _error,
-        errorMaxLines: 2,
-      ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('Cancel'),
-      ),
-      FilledButton(onPressed: _submit, child: const Text('Move')),
-    ],
-  );
 }
 
 class _RenameDialog extends StatefulWidget {

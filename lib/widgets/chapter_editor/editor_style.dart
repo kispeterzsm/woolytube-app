@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../services/chapter_draft.dart';
 import '../../services/chapters.dart';
 
 /// Colours and text helpers shared by the chapter editor widgets.
@@ -35,6 +36,44 @@ abstract final class EditorColors {
     return index.isEven ? base : Color.lerp(base, Colors.black, 0.28)!;
   }
 }
+
+/// A coloured stretch of the file in the overview strip and the waveform
+/// lens: a chapter or a skip segment. A [point] is one spot (a highlight).
+@immutable
+class EditorSpan {
+  const EditorSpan({
+    required this.startMs,
+    required this.endMs,
+    required this.color,
+    this.point = false,
+  });
+
+  final int startMs;
+  final int endMs;
+  final Color color;
+  final bool point;
+
+  @override
+  bool operator ==(Object other) =>
+      other is EditorSpan &&
+      other.startMs == startMs &&
+      other.endMs == endMs &&
+      other.color == color &&
+      other.point == point;
+
+  @override
+  int get hashCode => Object.hash(startMs, endMs, color, point);
+}
+
+/// The chapters as spans, coloured as the editor always drew them.
+List<EditorSpan> chapterSpans(List<DraftChapter> chapters) => [
+  for (final (i, c) in chapters.indexed)
+    EditorSpan(
+      startMs: c.startMs,
+      endMs: c.endMs,
+      color: EditorColors.chapter(c.origin, i),
+    ),
+];
 
 /// "YouTube", "Auto" or "Yours".
 String originName(ChapterOrigin origin) => switch (origin) {

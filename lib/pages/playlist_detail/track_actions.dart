@@ -336,10 +336,10 @@ class _TrackActions {
           key: const ValueKey('track-actions-skip-segments'),
           icon: Icons.bookmarks,
           title: 'Skip segments…',
-          subtitle: 'See, edit or hide the parts that are skipped',
+          subtitle: 'Adjust, hide or add the parts that are skipped',
           onTap: () {
             close();
-            unawaited(_showSkipSegments(track));
+            unawaited(openSkipSegmentEditor(context, ref, track));
           },
         ),
       const _SheetSection('File'),
@@ -1171,33 +1171,6 @@ class _TrackActions {
     );
     showMessage(
       '"${track.displayTitle}" downloads again after the current download',
-    );
-  }
-
-  Future<void> _showSkipSegments(Track track) async {
-    final db = ref.read(databaseProvider);
-    final playback = ref.read(playbackServiceProvider);
-    final segments = await db.getSegmentsForTrack(track.id);
-    if (!context.mounted) return;
-    await showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: const Color(0xFF2A2A2A),
-      isScrollControlled: true,
-      showDragHandle: true,
-      useSafeArea: true,
-      builder:
-          (_) => _SkipSegmentsSheet(
-            track: track,
-            db: db,
-            initialSegments: segments,
-            onChanged: playback.refreshCurrentSegments,
-            onError: (message) {
-              if (!context.mounted) return;
-              ScaffoldMessenger.of(
-                context,
-              ).showSnackBar(SnackBar(content: Text(message)));
-            },
-          ),
     );
   }
 }

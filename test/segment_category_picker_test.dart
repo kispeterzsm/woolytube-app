@@ -56,4 +56,27 @@ void main() {
       expect(discardCount, 1);
     },
   );
+
+  testWidgets('without onDiscard there is no Discard; the picked one is '
+      'checked', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SegmentCategoryPicker(
+            selected: 'intro',
+            onCategorySelected: (_) {},
+          ),
+        ),
+      ),
+    );
+    expect(find.byKey(const ValueKey('discard-segment')), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('segment-category-intro')),
+        matching: find.byIcon(Icons.check),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byIcon(Icons.check), findsOneWidget);
+  });
 }

@@ -9,6 +9,8 @@ import 'package:rxdart/rxdart.dart';
 import 'package:woolytube/database/database.dart';
 import 'package:woolytube/pages/playlist_detail_page.dart';
 import 'package:woolytube/pages/playlist_settings_page.dart';
+import 'package:woolytube/pages/skip_segment_editor_page.dart';
+import 'package:woolytube/providers/chapter_editor_providers.dart';
 import 'package:woolytube/providers/playback_providers.dart';
 import 'package:woolytube/providers/providers.dart';
 import 'package:woolytube/services/chapter_playback.dart';
@@ -28,6 +30,7 @@ import 'package:woolytube/widgets/playlist_card.dart';
 import '../helpers/player_shell_harness.dart';
 import '../helpers/real_fonts.dart';
 import '../helpers/test_database.dart';
+import 'chapter_editor_fakes.dart';
 
 void main() {
   late AppDatabase db;
@@ -885,6 +888,61 @@ void main() {
       find.text('Turn off Always skip to queue this track'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('Skip segments… opens the segment editor on the file', (
+    tester,
+  ) async {
+    useTallScreen(tester);
+    final track = await insertTestTrack(
+      db,
+      playlistId: playlist.id,
+      title: 'Normal song',
+      status: 'complete',
+      filePath: '/tmp/normal.m4a',
+      durationSeconds: 185,
+    );
+    await db.insertSegment(
+      SponsorBlockSegmentsCompanion.insert(
+        trackId: track.id,
+        videoId: track.videoId,
+        source: 'sponsorblock',
+        uuid: const Value('u1'),
+        category: 'sponsor',
+        startMs: 10000,
+        endMs: 20000,
+        createdAt: DateTime(2024),
+      ),
+    );
+    final previews = FakePreviewFactory();
+    await pumpPage(
+      tester,
+      tracks: [track],
+      extra: [
+        chapterPreviewPlayerFactoryProvider.overrideWithValue(previews.call),
+        waveformServiceProvider.overrideWithValue(fakeWaveforms()),
+      ],
+    );
+    await tester.tap(find.byKey(ValueKey('track-more-${track.id}')));
+    await tester.pumpAndSettle();
+    final tile = find.byKey(const ValueKey('track-actions-skip-segments'));
+    await tester.scrollUntilVisible(
+      tile,
+      200,
+      scrollable: find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    expect(
+      find.text('Adjust, hide or add the parts that are skipped'),
+      findsOneWidget,
+    );
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(find.byType(SkipSegmentEditorPage), findsOneWidget);
+    expect(find.text('Segments (1)'), findsOneWidget);
+    expect(find.text('Sponsor'), findsWidgets);
   });
 
   testWidgets('the track menu labels the file; New label makes one and puts '
@@ -3536,6 +3594,18 @@ class _Playback implements PlaybackService {
 
   @override
   void moveUpNextQueue(int from, int to) => moves.add((from, to));
+
+  @override
+  PlaybackItem? get currentItem => null;
+
+  @override
+  Track? get currentTrack => null;
+
+  @override
+  Duration get position => Duration.zero;
+
+  @override
+  Duration get sourceDuration => Duration.zero;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

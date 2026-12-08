@@ -30,19 +30,29 @@ class SegmentMarkResult {
   final Duration? end;
   final String? error;
 
+  /// The row of the saved segment.
+  final int? segmentId;
+
   const SegmentMarkResult._({
     required this.started,
     required this.saved,
     this.start,
     this.end,
     this.error,
+    this.segmentId,
   });
 
   const SegmentMarkResult.started(Duration start)
     : this._(started: true, saved: false, start: start);
 
-  const SegmentMarkResult.saved(Duration start, Duration end)
-    : this._(started: false, saved: true, start: start, end: end);
+  const SegmentMarkResult.saved(Duration start, Duration end, {int? segmentId})
+    : this._(
+        started: false,
+        saved: true,
+        start: start,
+        end: end,
+        segmentId: segmentId,
+      );
 
   const SegmentMarkResult.error(String error)
     : this._(started: false, saved: false, error: error);
@@ -2315,7 +2325,7 @@ class PlaybackService
       return const SegmentMarkResult.error('Segment is too short');
     }
 
-    await _db.insertLocalSegment(
+    final segmentId = await _db.insertLocalSegment(
       SponsorBlockSegmentsCompanion.insert(
         trackId: track.id,
         videoId: track.videoId,
@@ -2328,7 +2338,7 @@ class PlaybackService
     );
     _pendingSegmentMarkStart.add(null);
     await _loadActiveSegments(track);
-    return SegmentMarkResult.saved(first, second);
+    return SegmentMarkResult.saved(first, second, segmentId: segmentId);
   }
 
   void cancelLocalSegmentMark() {

@@ -4,7 +4,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
-import '../../services/chapter_draft.dart';
 import '../../services/chapters.dart';
 import '../../services/waveform_service.dart';
 import 'editor_style.dart';
@@ -21,11 +20,12 @@ class WaveformLens extends StatefulWidget {
     required this.centerMs,
     required this.spanMs,
     required this.durationMs,
-    required this.chapters,
+    required this.spans,
     required this.otherEdgesMs,
     required this.originalMs,
     required this.playhead,
     required this.showHint,
+    this.hint = 'Drag the waveform to move the boundary',
     required this.onDragStart,
     required this.onDrag,
     required this.onDragEnd,
@@ -43,7 +43,9 @@ class WaveformLens extends StatefulWidget {
   /// How much of the file the lens shows.
   final int spanMs;
   final int durationMs;
-  final List<DraftChapter> chapters;
+
+  /// The chapters or skip segments, sorted by start; they may overlap.
+  final List<EditorSpan> spans;
 
   /// The other boundaries, drawn as thin lines when they are in view.
   final List<int> otherEdgesMs;
@@ -52,8 +54,9 @@ class WaveformLens extends StatefulWidget {
   final int? originalMs;
   final ValueListenable<int> playhead;
 
-  /// Shows "Drag the waveform to move the boundary".
+  /// Shows [hint].
   final bool showHint;
+  final String hint;
   final VoidCallback onDragStart;
 
   /// Asks to move the boundary to a time; returns where it really went
@@ -238,7 +241,7 @@ class _WaveformLensState extends State<WaveformLens> {
                           centerMs: widget.centerMs,
                           spanMs: widget.spanMs,
                           durationMs: widget.durationMs,
-                          chapters: widget.chapters,
+                          spans: widget.spans,
                           otherEdgesMs: widget.otherEdgesMs,
                           originalMs: widget.originalMs,
                           playhead: widget.playhead,
@@ -263,7 +266,7 @@ class _WaveformLensState extends State<WaveformLens> {
                               ),
                               child: Text(
                                 widget.showHint
-                                    ? 'Drag the waveform to move the boundary'
+                                    ? widget.hint
                                     : loading
                                     ? 'Loading waveform…'
                                     : 'No waveform for this file',
@@ -330,7 +333,7 @@ class _LensPainter extends CustomPainter {
     required this.centerMs,
     required this.spanMs,
     required this.durationMs,
-    required this.chapters,
+    required this.spans,
     required this.otherEdgesMs,
     required this.originalMs,
     required this.playhead,
@@ -340,7 +343,7 @@ class _LensPainter extends CustomPainter {
   final int centerMs;
   final int spanMs;
   final int durationMs;
-  final List<DraftChapter> chapters;
+  final List<EditorSpan> spans;
   final List<int> otherEdgesMs;
   final int? originalMs;
   final ValueListenable<int> playhead;
@@ -368,15 +371,15 @@ class _LensPainter extends CustomPainter {
     canvas.clipRRect(frame);
     canvas.drawRect(Offset.zero & size, Paint()..color = EditorColors.panel);
 
-    // Chapter tints, and darker past either end of the file.
-    for (final (i, c) in chapters.indexed) {
-      final left = xAt(c.startMs);
-      final right = xAt(c.endMs);
+    // Span tints, and darker past either end of the file.
+    for (final s in spans) {
+      if (s.point) continue;
+      final left = xAt(s.startMs);
+      final right = xAt(s.endMs);
       if (right < 0 || left > w) continue;
       canvas.drawRect(
         Rect.fromLTRB(left, top, right, bottom),
-        Paint()
-          ..color = EditorColors.chapter(c.origin, i).withValues(alpha: 0.13),
+        Paint()..color = s.color.withValues(alpha: 0.13),
       );
     }
     final outside = Paint()..color = const Color(0xFF161616);
@@ -387,11 +390,15 @@ class _LensPainter extends CustomPainter {
 
     _ruler(canvas, w, xAt, tAt);
 
-    // The waveform, coloured by chapter: one bar per [_step] pixels' worth
+    // The waveform, coloured by span: one bar per [_step] pixels' worth
     // of time. Bars are fixed to the file timeline, not to the screen, so
     // each is drawn centred on the audio it shows and moves smoothly with
     // the waveform while dragging.
     final data = window;
+    final ranges = [
+      for (final s in spans)
+        if (!s.point) s,
+    ];
     var c = 0;
     final bar = Paint()..strokeWidth = 1.4;
     final barMs = _step * mpp;
@@ -402,17 +409,15 @@ class _LensPainter extends CustomPainter {
       if (t1 <= 0 || (durationMs > 0 && t0 >= durationMs)) continue;
       final at = t0 + barMs / 2;
       final x = xAt(at);
-      while (c < chapters.length && chapters[c].endMs <= at) {
+      // A monotone walk: correct for spans sorted by start, also when they
+      // overlap each other.
+      while (c < ranges.length && ranges[c].endMs <= at) {
         c++;
       }
-      final inChapter = c < chapters.length && chapters[c].startMs <= at;
+      final inSpan = c < ranges.length && ranges[c].startMs <= at;
       final color =
-          inChapter
-              ? Color.lerp(
-                EditorColors.chapter(chapters[c].origin, c),
-                Colors.white,
-                0.35,
-              )!
+          inSpan
+              ? Color.lerp(ranges[c].color, Colors.white, 0.35)!
               : const Color(0xFF8A8A8A);
       final peak = data == null ? -1.0 : _peak(data, t0, t1);
       if (peak < 0) {
@@ -423,6 +428,27 @@ class _LensPainter extends CustomPainter {
       final level = max(1.0, pow(peak, 0.7) * amp);
       bar.color = color;
       canvas.drawLine(Offset(x, mid - level), Offset(x, mid + level), bar);
+    }
+
+    // Points (highlights): a line with a small diamond on top.
+    for (final s in spans) {
+      if (!s.point) continue;
+      final x = xAt(s.startMs);
+      if (x < -6 || x > w + 6) continue;
+      final paint =
+          Paint()
+            ..color = s.color
+            ..strokeWidth = 2;
+      canvas.drawLine(Offset(x, top), Offset(x, bottom), paint);
+      canvas.drawPath(
+        Path()
+          ..moveTo(x, top - 1)
+          ..lineTo(x + 5, top + 5)
+          ..lineTo(x, top + 11)
+          ..lineTo(x - 5, top + 5)
+          ..close(),
+        paint,
+      );
     }
 
     // Other boundaries.
@@ -560,7 +586,7 @@ class _LensPainter extends CustomPainter {
       old.centerMs != centerMs ||
       old.spanMs != spanMs ||
       old.durationMs != durationMs ||
-      !identical(old.chapters, chapters) ||
+      !listEquals(old.spans, spans) ||
       !listEquals(old.otherEdgesMs, otherEdgesMs) ||
       old.originalMs != originalMs ||
       old.playhead != playhead;
