@@ -137,7 +137,7 @@ final _noise = RegExp(
   r'remaster(ed)?|upgrade|visuali[sz](er|ation)|full\s*(song|version)|full|explicit|'
   r'monstercat\s*release|release|ncs|copyright\s*free(\s*music)?|'
   r'with\s*lyrics|sub\s*\w+|english\s*lyrics|videoclip|perfect\s*sync|'
-  r'high\s*res|free\s*download|out\s*now|premiere|\d{4})\b',
+  r'high\s*res|free\s*download|out\s*now|premiere|bonus\s*track|\d{4})\b',
   caseSensitive: false,
 );
 final _version = RegExp(
@@ -178,10 +178,90 @@ final _seps = RegExp(
 // A colon right after a word ("Creedence Clearwater Revival: Title"),
 // used only when nothing else splits the title.
 final _colonSep = RegExp(r'(?<=\S):\s+');
+// "… Full Lyrics HD", "… + LYRICS!": taken off one word at a time.
 final _trailingNoise = RegExp(
-  r'\s+\b(audio|lyrics?|official|video|hd|hq)\b\s*$',
+  r'\s+\+?\s*\b(audio|lyrics?|official|video|hd|hq|full)\b[\s!.]*$',
   caseSensitive: false,
 );
+// An album or compilation's track number: "2. Archangel", "1 - Papercut",
+// "4.The End Is Where We Begin", "Season 01.Pokémon Theme", "07 Mecseki
+// sétányok".
+final _trackNumber = RegExp(
+  r'^(?:season\s*)?(?:\d{1,3}\s*[.)](?!\d)\s*|\d{1,3}\s+-\s+|0\d\s+)',
+  caseSensitive: false,
+);
+final _eurobeat = RegExp(r'euro\s?beat|ユーロビート', caseSensitive: false);
+// A version named after the title without brackets: "Popcorn Remix",
+// "Undertale Shop Theme Trap Remix", "Odyssey Eurobeat Remix", "Love Story
+// Taylor's Version".
+final _trailingVersion = RegExp(
+  r'(\s+(?:trap|eurobeat|synthwave|dubstep|edm|house|techno|trance|'
+  r'metal|rock|epic|orchestral|piano|dnb|8-?bit|extended|long|short|tv|'
+  r'radio|full))?'
+  r'\s+(remix|rmx|bootleg|cover|version|ver\.?)$'
+  r"|\s+\p{L}+['’]s\s+version$",
+  caseSensitive: false,
+  unicode: true,
+);
+// "Take Cover", "Te Quiero Ver": with no kind of version before it, a
+// "Cover" or a "Ver" without its dot is a word of the title.
+final _titleWordVersion = RegExp(r'^(?:cover|ver)$', caseSensitive: false);
+// "Kispál és a Borz-Ha az életben": artist and title joined by a bare
+// hyphen.
+final _bareHyphen = RegExp(r'^([^-]*\p{L})-(\p{L}[^-]*)$', unicode: true);
+// "Original Song by Area 11", "Elder Scrolls Song by Miracle Of Sound": a
+// part naming the performer.
+final _songBy = RegExp(
+  r'^(?:an?\s+)?[\w\s]*\b(?:song|music|theme|cover)\s+by\s+(.+)$',
+  caseSensitive: false,
+);
+
+/// [text] without trailing noise words ("Full Lyrics HD").
+String _withoutTrailingNoise(String text) {
+  var rest = text;
+  while (true) {
+    final next = rest.replaceFirst(_trailingNoise, '');
+    if (next == rest || next.trim().isEmpty) return rest;
+    rest = next;
+  }
+}
+
+/// A track name without its "(Nightcore)" or "(Sped Up)" tag: "7 Years and
+/// 50 Days (Nightcore)" is filed as "7 Years and 50 Days".
+String _withoutNightcoreTag(String track) {
+  final rest =
+      track
+          .replaceAll(_nightcoreGroup, ' ')
+          .replaceAll(
+            RegExp(
+              r'[(\[][^()\[\]]*\b(?:sped\s?up|speed\s?up)\b[^()\[\]]*[)\]]',
+              caseSensitive: false,
+            ),
+            ' ',
+          )
+          .replaceAll(_spaces, ' ')
+          .trim();
+  return rest.isEmpty ? track : rest;
+}
+
+/// [text] without a version named after it ("Popcorn Remix"), unless
+/// nothing would remain.
+String _withoutVersion(String text) {
+  final match = _trailingVersion.firstMatch(text);
+  if (match == null ||
+      (match[1] == null && _titleWordVersion.hasMatch(match[2] ?? ''))) {
+    return text;
+  }
+  final rest = text.substring(0, match.start).trim();
+  return rest.isEmpty ? text : rest;
+}
+
+/// [text] without a leading track number, unless nothing would remain.
+String _withoutTrackNumber(String text) {
+  final rest = text.replaceFirst(_trackNumber, '').trim();
+  return rest.isEmpty ? text : rest;
+}
+
 final _by = RegExp(r'^(.+?)\s+by\s+(.+)$', caseSensitive: false);
 final _cjkOnly = RegExp(
   r'^[\s\p{P}\p{S}\p{N}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}'
@@ -194,6 +274,10 @@ final _nightcoreGroup = RegExp(
   caseSensitive: false,
 );
 final _strayBracket = RegExp(r'[()\[\]{}]');
+// A group cut off at the end of a chapter title: "Becalmed (Concertina".
+// A video's own title is never cut, and there an unclosed bracket may hold
+// the song ("Artist - (Song").
+final _unclosedGroup = RegExp(r'\s+[(\[][^()\[\]]*$');
 final _producedBy = RegExp(r'\s+prod\.?\s+by\s+.*$', caseSensitive: false);
 final _cornerQuote = RegExp(r'[『「]([^』」]+)[』」]');
 
@@ -339,7 +423,16 @@ bool _isNickname(String text, RegExpMatch quote) {
 
 /// Parses a YouTube video title (rules R1–R8 of the lyrics research).
 /// [meta] from the kept info.json wins where it knows better.
-SongQuery parseSongTitle(String rawTitle, {VideoMeta? meta}) {
+SongQuery parseSongTitle(String rawTitle, {VideoMeta? meta}) =>
+    _parseSongTitle(rawTitle, meta: meta);
+
+/// [parseSongTitle]; a [chapter] title also loses a group cut off at its
+/// end.
+SongQuery _parseSongTitle(
+  String rawTitle, {
+  VideoMeta? meta,
+  bool chapter = false,
+}) {
   var text = rawTitle;
   final nightcoreTitle = _nightcore.hasMatch(rawTitle);
   // Japanese corner quotes hold the song title when it is in Latin script
@@ -365,10 +458,23 @@ SongQuery parseSongTitle(String rawTitle, {VideoMeta? meta}) {
     // "[NEW NIGHTCORE SONG!]" says nothing about the song.
     text = text.replaceAll(_nightcoreGroup, ' ').replaceAll(_nightcore, ' ');
   }
+  // "2.【LOVE ME TWICE】MILK&COFFEEA": a eurobeat upload's title in
+  // brackets before the artist.
+  final leadingBracket = RegExp(
+    r'^\[([^\[\]]+)\]\s*([^\[\]]+)$',
+  ).firstMatch(_withoutTrackNumber(text.trim()));
+  // Only a numbered or eurobeat upload says so: "【GUMI】Matryoshka",
+  // "【初音ミク】千本桜" name the singer or a tag before the song.
+  final lenticular =
+      _withoutTrackNumber(rawTitle.trim()).startsWith('【') &&
+      (_trackNumber.hasMatch(rawTitle.trim()) || _eurobeat.hasMatch(rawTitle));
 
   final groups = _Groups();
   text =
-      _takeGroups(text, groups)
+      _takeGroups(
+            chapter ? text.replaceFirst(_unclosedGroup, '') : text,
+            groups,
+          )
           .replaceAll(_strayBracket, ' ')
           .replaceAll(_producedBy, ' ')
           .replaceAll(_spaces, ' ')
@@ -395,7 +501,7 @@ SongQuery parseSongTitle(String rawTitle, {VideoMeta? meta}) {
     if (cornerTitle == null && quote != null) {
       rest = '${text.substring(0, quote.start)} ${text.substring(quote.end)}';
     }
-    rest = rest.replaceAll(_spaces, ' ').trim();
+    rest = _withoutTrailingNoise(rest.replaceAll(_spaces, ' ').trim());
     final by = RegExp(r'\bby\s+(.+)$', caseSensitive: false).firstMatch(rest);
     if (by != null) {
       artist = _strip(by[1]!);
@@ -417,8 +523,7 @@ SongQuery parseSongTitle(String rawTitle, {VideoMeta? meta}) {
       if (byColon.length == 2) parts = byColon;
     }
     if (parts.isNotEmpty) {
-      parts[parts.length - 1] =
-          parts.last.replaceAll(_trailingNoise, '').trim();
+      parts[parts.length - 1] = _withoutTrailingNoise(parts.last).trim();
       if (parts.last.isEmpty) parts.removeLast();
     }
     // "Show - Ending | Song": a dropped "Ending" part marks the show.
@@ -436,6 +541,12 @@ SongQuery parseSongTitle(String rawTitle, {VideoMeta? meta}) {
       artist = parts[0];
       title = parts[1];
       swappable = true;
+      // "The Call - Elder Scrolls Song by Miracle Of Sound".
+      for (final (i, part) in parts.indexed) {
+        if (_songBy.firstMatch(part) case final by?) {
+          alternatives.add((by[1]!, parts[1 - i]));
+        }
+      }
     } else if (parts.length >= 3) {
       // "Show OP - Artist - Song": the first part names the source.
       if (_sourceMarker.hasMatch(parts.first)) {
@@ -465,6 +576,25 @@ SongQuery parseSongTitle(String rawTitle, {VideoMeta? meta}) {
     if (by != null) {
       title = by[1]!.trim();
       artist = by[2];
+    }
+  }
+  if (title != null) title = _withoutVersion(_withoutTrackNumber(title));
+  if (title != null && artist == null) {
+    if (_bareHyphen.firstMatch(title) case final hyphen?) {
+      alternatives.add((hyphen[1]!.trim(), hyphen[2]!.trim()));
+    }
+    if (leadingBracket != null &&
+        foldForMatch(leadingBracket[2]!) == foldForMatch(title)) {
+      final bracketTitle = _cleanTitle(leadingBracket[1]);
+      if (bracketTitle == null || _isTagOnly(bracketTitle)) {
+        // "[HD] Song", "[DnB] Song": the bracket says nothing.
+      } else if (lenticular) {
+        // Searched alone, the artist's name would match songs named so.
+        artist = title;
+        title = bracketTitle;
+      } else {
+        alternatives.add((title, bracketTitle));
+      }
     }
   }
   artist = _cleanArtist(artist);
@@ -507,12 +637,12 @@ SongQuery parseSongTitle(String rawTitle, {VideoMeta? meta}) {
     final provided = providedToYouTube(meta.description);
     if (meta.artist != null && meta.track != null) {
       artist = _cleanArtist(meta.artist);
-      title = meta.track;
+      title = _withoutNightcoreTag(meta.track!);
       swappable = false;
       artistSource = 'metadata';
     } else if (provided != null) {
       artist = provided.$1;
-      title = provided.$2;
+      title = _withoutNightcoreTag(provided.$2);
       swappable = false;
       artistSource = 'metadata';
     } else {
@@ -591,16 +721,20 @@ List<String> _splitParts(String text, RegExp separators) => [
 }
 
 final _descriptionPatterns = [
-  // "Original Song: A - T", "Music: A - T", "Song: A - T"
+  // "Original Song: A - T", "Music: A - T", "Song: A - T", "Original
+  // Title: A - T"
   RegExp(
-    r'^\W*(?:original\s+)?(?:song|music|track|original)\s*[:➼\-–>]+\s*'
+    r'^\W*(?:original\s+)?(?:song|music|track|original|title)\s*[:➼\-–>]+\s*'
     r'(.+?)\s+[-–—]\s+(.+?)\s*$',
     caseSensitive: false,
     multiLine: true,
   ),
-  // "Artist ➼ X", "Original Artist: X", "Artist: X"
+  // "Artist ➼ X", "Original Artist: X", "Artist: X", "Original by: X",
+  // "By: X"
   RegExp(
-    r'^\W*(?:original\s+)?artists?\s*(?:[:➼\-–>]+|\s)\s*(.+?)\s*$',
+    r'^\W*(?:original\s+(?:artists?|by)|artists?|by(?=\s*:))'
+    r'\s*(?:[:➼\-–>]+|\s)\s*'
+    r'(.+?)\s*$',
     caseSensitive: false,
     multiLine: true,
   ),
@@ -610,7 +744,16 @@ final _descriptionPatterns = [
     r'(?:\s+of\s+(?:the\s+)?song)?\s*[:\-–]?\s*([^\n.]+)',
     caseSensitive: false,
   ),
+  // "Original Song: Alan Walker", "Original Song: Blacklite District:
+  // https://…": the artist alone.
+  RegExp(
+    r'^\W*original\s+(?:song|music|track)\s*[:➼\-–>]+\s*(.+?)\s*$',
+    caseSensitive: false,
+    multiLine: true,
+  ),
 ];
+// A link after a name: "Blacklite District: https://youtu.be/…".
+final _trailingLink = RegExp(r'\s*[:\-–]?\s*https?://.*$');
 
 /// R8: the original artist named in a nightcore upload's description, with
 /// the song title when the line gives one. [title] (the parsed song title)
@@ -627,21 +770,33 @@ final _descriptionPatterns = [
   }
   for (final pattern in _descriptionPatterns) {
     for (final match in pattern.allMatches(lines.join('\n'))) {
-      final artist = _cleanArtist(
-        _strip(match[1]!.replaceAll(_creditTail, ''), ' -|:~/"@.'),
-      );
-      if (artist == null ||
-          artist.length > 60 ||
-          artist.contains('http') ||
-          _isNoiseOnly(artist) ||
-          _nightcore.hasMatch(artist)) {
-        continue;
-      }
-      final songTitle =
+      var first = match[1]!;
+      var songTitle =
           match.groupCount >= 2
               ? match[2]
               : _songLine.firstMatch(lines.join('\n'))?[1];
-      return (artist, songTitle == null ? null : _cleanTitle(songTitle));
+      // "Song: Burning Heart - SVRCINA": the title comes first.
+      if (title != null &&
+          songTitle != null &&
+          match.groupCount >= 2 &&
+          textSimilarity(first, title) >= 0.75 &&
+          textSimilarity(songTitle, title) < 0.75) {
+        (first, songTitle) = (songTitle, first);
+      }
+      final artist = _cleanArtist(
+        _strip(
+          first
+              .replaceAll(_creditTail, '')
+              .replaceAll(_trailingLink, '')
+              .split(_seps)
+              .first
+              .replaceAll(_bracketed, ' ')
+              .replaceAll(_spaces, ' '),
+          ' -|:~/"@.',
+        ),
+      );
+      if (!_plausibleArtist(artist, title)) continue;
+      return (artist!, songTitle == null ? null : _cleanTitle(songTitle));
     }
   }
   // "Harddope, Halvorsen - More Than You Know" near the top.
@@ -650,16 +805,29 @@ final _descriptionPatterns = [
       if (line.contains('http')) continue;
       final parts = _splitParts(_takeGroups(line, _Groups()), _seps);
       if (parts.length != 2) continue;
+      // "♫ Nightcore - Élan" names the channel's habit, not the artist.
       if (textSimilarity(parts[1], title) >= 0.75) {
-        if (_cleanArtist(parts[0]) case final artist?) return (artist, null);
+        final artist = _cleanArtist(parts[0]);
+        if (_plausibleArtist(artist, title)) return (artist!, null);
       }
       if (textSimilarity(parts[0], title) >= 0.75) {
-        if (_cleanArtist(parts[1]) case final artist?) return (artist, null);
+        final artist = _cleanArtist(parts[1]);
+        if (_plausibleArtist(artist, title)) return (artist!, null);
       }
     }
   }
   return null;
 }
+
+/// Whether [artist], read from a description, can name the original
+/// performer: not a link, noise, "Nightcore" or the song's own [title].
+bool _plausibleArtist(String? artist, String? title) =>
+    artist != null &&
+    artist.length <= 60 &&
+    !artist.contains('http') &&
+    !_isNoiseOnly(artist) &&
+    !_nightcore.hasMatch(artist) &&
+    (title == null || foldForMatch(artist) != foldForMatch(title));
 
 final _songLine = RegExp(
   r'^\W*(?:song|title|track)\s*[:➼]\s*(.+?)\s*$',
@@ -761,10 +929,53 @@ SongQuery parseChapterTitle(String chapterTitle, {String? parentTitle}) {
       artistSource: 'chapter',
     );
   }
-  final parsed = parseSongTitle(chapterTitle);
+  final parsed = _parseSongTitle(chapterTitle, chapter: true);
   if (parsed.artist != null || parentTitle == null) return parsed;
-  return parsed.copyWith(contextWord: contextWordFor(parentTitle));
+  final contextWord = contextWordFor(parentTitle);
+  // "2. Archangel" in "Two Steps From Hell - 36 Tracks Best of All time": a
+  // numbered chapter is a track of the artist the file names. Its title
+  // alone would match any song of that name.
+  if (_trackNumber.hasMatch(chapterTitle.trim())) {
+    final parent = parseSongTitle(parentTitle);
+    final albumArtist = parent.artist;
+    if (albumArtist != null && !_isCompilationName(albumArtist)) {
+      return SongQuery(
+        artist: albumArtist,
+        title: parsed.title,
+        nightcore: parsed.nightcore,
+        rawTitle: chapterTitle,
+        contextWord: contextWord,
+        artistSource: 'album',
+        alternatives: [
+          // "Sleepin' Rough - The Rumjacks": either part may be the artist.
+          if (parent.swappable && !_compilationWords.hasMatch(parent.title))
+            (parent.title, parsed.title),
+          ...parsed.alternatives,
+        ],
+      );
+    }
+  }
+  return parsed.copyWith(contextWord: contextWord);
 }
+
+// A file title's part that names a collection, not an artist: "All 20
+// theme songs", "36 Tracks Best of All time".
+final _compilationWords = RegExp(
+  r'\b(songs?|tracks?|best|top|all|mix(?:es|tape)?|megamix|medley|hits|'
+  r'themes?|collection|compilation|openings?|endings?|soundtracks?|ost|'
+  r'various|artists|greatest|non-?\s?stop|playlist|vol(?:ume)?)\b',
+  caseSensitive: false,
+);
+// "Guitar Hero 3", "Best of Eurobeat 2023": a series or a year, not a band.
+final _trailingNumber = RegExp(r'\s\d+$');
+
+/// Whether the "artist" part of a file's title names a compilation ("Best
+/// of Eurobeat 2023 - Non Stop Mix", "Top 10 Songs - Various Artists",
+/// "Guitar Hero 3 - All Songs"), whose tracks are by other artists: a
+/// numbered chapter then keeps no artist and is judged on its title.
+bool _isCompilationName(String artist) =>
+    _compilationWords.hasMatch(artist) ||
+    _trailingNumber.hasMatch(artist.trim());
 
 const _genericWords = {
   'all', 'the', 'best', 'top', 'every', 'full', 'songs', 'song', 'theme', //

@@ -277,6 +277,137 @@ void main() {
       );
     });
 
+    test('drops trailing noise words one at a time', () {
+      expectParse(
+        'Oliver Onions - Flying Through The Air + LYRICS!',
+        artist: 'Oliver Onions',
+        song: 'Flying Through The Air',
+        swappable: true,
+      );
+      expectParse(
+        'Sawano Hiroyuki - aLIEz Full Lyrics HD',
+        artist: 'Sawano Hiroyuki',
+        song: 'aLIEz',
+        swappable: true,
+      );
+      expectParse(
+        'Nanatsu no taizai Opening 1 FULL',
+        song: 'Nanatsu no taizai Opening 1',
+      );
+    });
+
+    test('drops a version named after the title', () {
+      expectParse('Popcorn Remix [HD]', song: 'Popcorn');
+      expectParse(
+        'Undertale Shop Theme Trap Remix',
+        song: 'Undertale Shop Theme',
+      );
+      expectParse('Frieren OST — Zoltraak Extended Ver.', song: 'Zoltraak');
+      expectParse('Skyrim Piano Cover', song: 'Skyrim');
+      expectParse(
+        'Taylor Swift - Love Story Taylor\'s Version',
+        artist: 'Taylor Swift',
+        song: 'Love Story',
+        swappable: true,
+      );
+      expectParse(
+        'Taylor Swift - Love Story (Taylor\'s Version)',
+        artist: 'Taylor Swift',
+        song: 'Love Story',
+        swappable: true,
+      );
+      // A title that is only the word stays.
+      expectParse('Remix', song: 'Remix');
+      // "Cover" and "Ver" without a kind of version are words of the title.
+      expectParse('Te Quiero Ver', song: 'Te Quiero Ver');
+      expectParse(
+        'The Killers - Run for Cover',
+        artist: 'The Killers',
+        song: 'Run for Cover',
+        swappable: true,
+      );
+    });
+
+    test('an unclosed bracket in a video title keeps its words', () {
+      expectParse(
+        'Linkin Park - (Numb',
+        artist: 'Linkin Park',
+        song: 'Numb',
+        swappable: true,
+      );
+    });
+
+    test('drops track numbers but not numbers in titles', () {
+      expectParse(
+        '30Y - 07 Mecseki sétányok (Városember)',
+        artist: '30Y',
+        song: 'Mecseki sétányok',
+        swappable: true,
+      );
+      expectParse(
+        '4.The End Is Where We Begin',
+        song: 'The End Is Where We Begin',
+      );
+      expectParse('Season 01.Pokémon Theme', song: 'Pokémon Theme');
+      expectParse(
+        'NENA | 99 Luftballons [1983] [Offizielles HD Musikvideo]',
+        artist: 'NENA',
+        song: '99 Luftballons',
+        swappable: true,
+      );
+      expectParse(
+        'Lukas Graham - 7 Years [Official Music Video]',
+        artist: 'Lukas Graham',
+        song: '7 Years',
+        swappable: true,
+      );
+    });
+
+    test('a eurobeat title in lenticular brackets comes before the artist', () {
+      expectParse(
+        '2.【SHADOWS IN THE NIGHT】Princess F',
+        artist: 'Princess F',
+        song: 'SHADOWS IN THE NIGHT',
+      );
+      // Other brackets before a title only offer that reading.
+      final query = parseSongTitle('[Mai Hime] Mezame');
+      expect(query.artist, isNull);
+      expect(query.title, 'Mezame');
+      expect(query.alternatives, [('Mezame', 'Mai Hime')]);
+    });
+
+    test('a singer or tag in lenticular brackets stays out of the title', () {
+      for (final (raw, song, bracket) in [
+        ('【GUMI】Matryoshka', 'Matryoshka', 'GUMI'),
+        ('【Hatsune Miku】Melt', 'Melt', 'Hatsune Miku'),
+        ('【初音ミク】千本桜', '千本桜', '初音ミク'),
+        ('【MMD】Gentleman', 'Gentleman', 'MMD'),
+      ]) {
+        final query = parseSongTitle(raw);
+        expect(query.artist, isNull, reason: raw);
+        expect(query.title, song, reason: raw);
+        // The eurobeat reading is still tried.
+        expect(query.alternatives, [(song, bracket)], reason: raw);
+      }
+      expectParse(
+        '【LOVE ME TWICE】MILK&COFFEEA (Eurobeat)',
+        artist: 'MILK&COFFEEA',
+        song: 'LOVE ME TWICE',
+      );
+    });
+
+    test('offers the readings of a bare hyphen and of "Song by"', () {
+      expect(parseSongTitle('Kispál és a Borz-Ha az életben').alternatives, [
+        ('Kispál és a Borz', 'Ha az életben'),
+      ]);
+      expect(
+        parseSongTitle(
+          'The Call - Elder Scrolls Song by Miracle Of Sound',
+        ).alternatives,
+        contains(('Miracle Of Sound', 'The Call')),
+      );
+    });
+
     test('metadata from the info file wins', () {
       final topic = parseSongTitle(
         'Oak & Ash & Thorn',
@@ -337,6 +468,47 @@ void main() {
       );
       expect(labelled.alternatives.first, ('yunchi', 'wonderful wonder world'));
     });
+
+    test('a description line naming the channel or the song is no artist', () {
+      final channel = parseSongTitle(
+        'Nightcore - Élan',
+        meta: const VideoMeta(
+          description: '♫ Nightcore - Élan\n►Lyrics : available in video',
+        ),
+      );
+      expect(channel.artist, isNull);
+
+      final titleFirst = parseSongTitle(
+        'Nightcore - Burning Heart',
+        meta: const VideoMeta(
+          description: 'Music: Burning Heart - SVRCINA\nLyrics in the video',
+        ),
+      );
+      expect(titleFirst.artist, 'SVRCINA');
+      expect(titleFirst.title, 'Burning Heart');
+
+      final braces = parseSongTitle(
+        'Loreley {Nightcore}',
+        meta: const VideoMeta(
+          description: 'Song: Loreley - Blackmore\'s Night\nPicture: pixiv',
+        ),
+      );
+      expect(braces.artist, 'Blackmore\'s Night');
+      expect(braces.title, 'Loreley');
+    });
+
+    test('metadata titles lose their nightcore tag', () {
+      final query = parseSongTitle(
+        '7 Years and 50 Days (Nightcore)',
+        meta: const VideoMeta(
+          artist: 'Groove Coverage',
+          track: '7 Years and 50 Days (Nightcore)',
+        ),
+      );
+      expect(query.artist, 'Groove Coverage');
+      expect(query.title, '7 Years and 50 Days');
+      expect(query.nightcore, isTrue);
+    });
   });
 
   group('descriptionArtist', () {
@@ -359,6 +531,73 @@ void main() {
       ));
       expect(descriptionArtist('Artist ➼ Getter Jaani')?.$1, 'Getter Jaani');
       expect(descriptionArtist('Just a great song, enjoy!'), isNull);
+      expect(
+        descriptionArtist(
+          '➥ Original Title: Rob Gasser & Laura Brehm - Vertigo',
+        ),
+        ('Rob Gasser & Laura Brehm', 'Vertigo'),
+      );
+      expect(
+        descriptionArtist('►Original by: Diana Boncheva\nPicture: x')?.$1,
+        'Diana Boncheva',
+      );
+    });
+
+    test('reads "Song: Title - Artist" the right way round', () {
+      expect(
+        descriptionArtist(
+          '● Song: Music Is My Saviour (Radio Edit) (Emfa Music) - '
+          'S3RL | Mixie Moon',
+          title: 'Music Is My Saviour',
+        ),
+        ('S3RL', 'Music Is My Saviour (Radio Edit) (Emfa Music)'),
+      );
+      expect(descriptionArtist('Music: Alan Walker - Faded', title: 'Faded'), (
+        'Alan Walker',
+        'Faded',
+      ));
+      expect(
+        descriptionArtist(
+          'Music: Battlefield - SVRCINA - Nightcore Remix by Nightcore Reality '
+          'on Spotify:  https://open.spotify.com/album/x',
+          title: 'Battlefield',
+        )?.$1,
+        'SVRCINA',
+      );
+      expect(
+        descriptionArtist(
+          'Nightcore - Heroes\nRequested by : someone\n\n\nBy: Måns Zelmerlöw',
+          title: 'Heroes',
+        )?.$1,
+        'Måns Zelmerlöw',
+      );
+    });
+
+    test('"Original Song:" may name only the artist', () {
+      expect(
+        descriptionArtist(
+          'Nightcore - Force\nOriginal Song: Alan Walker\nCheck the links!',
+          title: 'Force',
+        ),
+        ('Alan Walker', null),
+      );
+      expect(
+        descriptionArtist(
+          'Nightcore - Them Days\nOriginal Song: Blacklite District: '
+          'https://youtu.be/x',
+          title: 'Them Days',
+        )?.$1,
+        'Blacklite District',
+      );
+    });
+
+    test('an artist with a film credit loses it', () {
+      expect(
+        descriptionArtist(
+          'Song: Ellie Goulding (from Divergent) - Beating Heart',
+        )?.$1,
+        'Ellie Goulding',
+      );
     });
   });
 
@@ -388,6 +627,75 @@ void main() {
       );
       expect(query.artist, 'Avicii');
       expect(query.title, 'Levels');
+    });
+
+    test('a numbered chapter is a track of the artist the file names', () {
+      final compilation = parseChapterTitle(
+        '2. Archangel',
+        parentTitle:
+            '🔥Two Steps From Hell & Thomas Bergersen - 36 Tracks Best of All '
+            'time',
+      );
+      expect(compilation.artist, 'Two Steps From Hell & Thomas Bergersen');
+      expect(compilation.title, 'Archangel');
+      expect(compilation.artistSource, 'album');
+      // "36 Tracks Best of All time" names no artist.
+      expect(compilation.alternatives, isEmpty);
+
+      final album = parseChapterTitle(
+        '3. A Fistful O’ Roses',
+        parentTitle: 'Sleepin\' Rough  - The Rumjacks - (FULL ALBUM) - 2016',
+      );
+      expect(album.artist, 'Sleepin\' Rough');
+      expect(album.alternatives, [('The Rumjacks', 'A Fistful O’ Roses')]);
+
+      final dashed = parseChapterTitle(
+        '2 - One Step Closer',
+        parentTitle:
+            'Linkin Park - Hybrid Theory {Deluxe Edition} [Full Album]',
+      );
+      expect(dashed.artist, 'Linkin Park');
+      expect(dashed.title, 'One Step Closer');
+
+      final cut = parseChapterTitle(
+        '07. Becalmed (Concertina',
+        parentTitle:
+            'SEA OF THIEVES - Full Soundtrack OST - Music by Robin Beanland',
+      );
+      expect(cut.title, 'Becalmed');
+      final bonus = parseChapterTitle(
+        '13 - High Voltage (Bonus Track',
+        parentTitle:
+            'Linkin Park - Hybrid Theory {Deluxe Edition} [Full Album]',
+      );
+      expect(bonus.title, 'High Voltage');
+    });
+
+    test('a numbered chapter of a compilation takes no artist from it', () {
+      for (final parentTitle in [
+        'Best of Eurobeat 2023 - Non Stop Mix',
+        'Gaming Music Mix 2024 | Best of EDM',
+        'Top 10 Songs - Various Artists',
+        'Anime Openings Compilation - Part 2',
+        'Guitar Hero 3 - All Songs',
+        'Various Artists - Summer Hits',
+      ]) {
+        final query = parseChapterTitle('1. Deja Vu', parentTitle: parentTitle);
+        expect(query.artist, isNull, reason: parentTitle);
+        expect(query.artistSource, isNull, reason: parentTitle);
+        expect(query.title, 'Deja Vu', reason: parentTitle);
+        expect(query.alternatives, isEmpty, reason: parentTitle);
+      }
+    });
+
+    test('an unnumbered chapter keeps only the context word', () {
+      final query = parseChapterTitle(
+        'Archangel',
+        parentTitle:
+            'Two Steps From Hell & Thomas Bergersen - 36 Tracks Best of All time',
+      );
+      expect(query.artist, isNull);
+      expect(query.contextWord, isNotNull);
     });
   });
 
