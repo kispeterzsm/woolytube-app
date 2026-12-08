@@ -97,44 +97,90 @@ class LabelSwatch extends StatelessWidget {
 
 /// Small dots in the colors of [labels], for rows that have no room for
 /// names. At most [max] dots; more labels show as a last grey "+" dot.
+///
+/// In one line, or with [columns] in a small grid of that many dots a line.
 class LabelDots extends StatelessWidget {
   const LabelDots({
     super.key,
     required this.labels,
     this.size = 8,
     this.max = 4,
+    this.columns,
   });
 
   final List<Label> labels;
   final double size;
   final int max;
+  final int? columns;
+
+  static const _gap = 2.0;
 
   @override
   Widget build(BuildContext context) {
     if (labels.isEmpty) return const SizedBox.shrink();
     final overflow = labels.length > max;
     final shown = overflow ? labels.take(max - 1) : labels;
-    Widget dot(Color color, {Widget? child}) => Container(
+    Widget dot(Color color) => Container(
       width: size,
       height: size,
-      margin: const EdgeInsets.only(right: 2),
-      decoration: BoxDecoration(
-        color: color,
-        shape: BoxShape.circle,
-        // A dark ring, so a light dot still shows on a light thumbnail.
-        border: Border.all(color: const Color(0xCC000000), width: 1),
-      ),
-      child: child,
+      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
     );
+    final dots = [
+      for (final label in shown) dot(Color(label.color)),
+      if (overflow) dot(const Color(0xFFBBBBBB)),
+    ];
+    final columns = this.columns;
     return Semantics(
       label: 'Labels: ${labels.map((l) => l.name).join(', ')}',
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final label in shown) dot(Color(label.color)),
-          if (overflow) dot(const Color(0xFFBBBBBB)),
-        ],
-      ),
+      child:
+          columns == null
+              ? Row(
+                mainAxisSize: MainAxisSize.min,
+                spacing: _gap,
+                children: dots,
+              )
+              : SizedBox(
+                width: columns * size + (columns - 1) * _gap,
+                child: Wrap(
+                  spacing: _gap,
+                  runSpacing: _gap,
+                  alignment: WrapAlignment.center,
+                  children: dots,
+                ),
+              ),
+    );
+  }
+}
+
+/// The narrow slot at the end of a file's row: its status [icon] (none
+/// for a file that is simply there) over its [labels], as a small grid of
+/// dots.
+class TrackStatusSlot extends StatelessWidget {
+  const TrackStatusSlot({
+    super.key,
+    required this.icon,
+    required this.labels,
+    this.labelsKey,
+  });
+
+  final Widget? icon;
+  final List<Label> labels;
+
+  /// The key of the dots, for finding them.
+  final Key? labelsKey;
+
+  @override
+  Widget build(BuildContext context) {
+    final icon = this.icon;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        if (icon != null) icon,
+        if (icon != null && labels.isNotEmpty) const SizedBox(height: 4),
+        if (labels.isNotEmpty)
+          LabelDots(key: labelsKey, labels: labels, columns: 2),
+      ],
     );
   }
 }

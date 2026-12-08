@@ -1745,15 +1745,6 @@ class _SearchTrackTile extends ConsumerWidget {
                             ),
                           ),
                         ),
-                      if (labels.isNotEmpty)
-                        Positioned(
-                          left: 4,
-                          bottom: 4,
-                          child: LabelDots(
-                            key: ValueKey('search-track-labels-${track.id}'),
-                            labels: labels,
-                          ),
-                        ),
                     ],
                   ),
                 ),
@@ -1823,15 +1814,17 @@ class _SearchTrackTile extends ConsumerWidget {
               const SizedBox(width: 4),
               SizedBox(
                 width: 24,
-                child: Center(
-                  child:
+                child: TrackStatusSlot(
+                  icon:
                       isCurrentTrack
                           ? Icon(
                             isCurrentlyPlaying ? Icons.pause : Icons.play_arrow,
                             color: _accent,
                             size: 20,
                           )
-                          : _statusIcon(hasLocalFile: hasLocalFile),
+                          : _statusIcon(),
+                  labels: labels,
+                  labelsKey: ValueKey('search-track-labels-${track.id}'),
                 ),
               ),
               _TrackMoreButton(
@@ -1919,14 +1912,11 @@ class _SearchTrackTile extends ConsumerWidget {
     child: Icon(Icons.music_note, color: Color(0xFF555555), size: 24),
   );
 
-  Widget _statusIcon({required bool hasLocalFile}) {
+  /// As on the playlist page: a whole file needs no mark.
+  Widget? _statusIcon() {
     switch (track.status) {
       case 'complete':
-        return Icon(
-          hasLocalFile ? Icons.check_circle_outline : Icons.check_circle,
-          color: hasLocalFile ? const Color(0xFFAAAA66) : Colors.green,
-          size: 20,
-        );
+        return null;
       case 'downloading':
         return const SizedBox(
           width: 20,

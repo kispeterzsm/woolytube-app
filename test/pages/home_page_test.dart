@@ -1644,7 +1644,7 @@ void main() {
 
     // 2.0 stands in for a phone font wider than Roboto.
     for (final scale in [1.0, 1.3, 2.0]) {
-      testWidgets('search: 30 labels stay on one line that scrolls, and a '
+      testWidgets('search: 30 labels take three lines that scroll, and a '
           'label hit is whole, at text size $scale', (tester) async {
         tester.platformDispatcher.textScaleFactorTestValue = scale;
         addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
@@ -1696,15 +1696,17 @@ void main() {
         ];
         expect(offered, hasLength(15));
         expect(option(made[1]), findsNothing);
-        // One line under the chips, which are whole.
+        // Three lines under the chips, which are whole.
         final top = tester.getRect(option(offered.first)).top;
-        for (final label in offered) {
-          expect(
-            tester.getRect(option(label)).top,
-            moreOrLessEquals(top),
-            reason: label.name,
-          );
-        }
+        final tops = {
+          for (final label in offered)
+            tester.getRect(option(label)).top.roundToDouble(),
+        };
+        expect(tops, hasLength(3));
+        expect(top.roundToDouble(), tops.reduce((a, b) => a < b ? a : b));
+        final linesBottom = [
+          for (final label in offered) tester.getRect(option(label)).bottom,
+        ].reduce((a, b) => a > b ? a : b);
         for (final key in ['search-filter-lyrics', 'search-filter-labels']) {
           final chip = tester.getRect(find.byKey(ValueKey(key)));
           expect(chip.bottom, lessThanOrEqualTo(top), reason: key);
@@ -1724,10 +1726,7 @@ void main() {
 
         // The hit, under Labels, below the row, with Play all whole.
         final tile = find.byKey(ValueKey('search-track-${labelled.id}'));
-        expect(
-          tester.getRect(tile).top,
-          greaterThan(tester.getRect(option(offered.first)).bottom),
-        );
+        expect(tester.getRect(tile).top, greaterThan(linesBottom));
         expectNotCut(tester, find.byKey(const ValueKey('search-play-all')));
         // Both of its labels match: the first, and how many more.
         final reason = find.byKey(

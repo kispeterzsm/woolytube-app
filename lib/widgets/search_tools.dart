@@ -56,13 +56,19 @@ Widget searchHighlightedText(
 /// search opens. With two or more labels chosen, a small switch after
 /// them says whether results need all of them (the default) or any one.
 ///
-/// Labels on shows a second row, one line that scrolls sideways, with the
-/// labels to choose: the chosen ones first, then the rest in the owner's
-/// order, narrowed to those whose names match [query]. A label just chosen
-/// moves to the front, so the row scrolls back there.
+/// Labels on shows the labels to choose under the chips: the chosen ones
+/// first, then the rest in the owner's order, narrowed to those whose
+/// names match [query]. They take up to [maxLabelLines] lines, as many as
+/// all the labels need to fit the width, which scroll sideways together
+/// when they still do not. A label just chosen moves to the front, so the
+/// lines scroll back there.
 ///
 /// With [labels], the chips row is [rowHeight] tall whether Labels is on
-/// or not, so the chips stay put when the label row opens under them.
+/// or not, so the chips stay put when the labels open under them. The
+/// labels' lines are as many however [query] narrows them, so what is
+/// under them stays put too.
+///
+/// It is laid out [screenInset] narrower than the screen.
 class SearchFilterChips extends StatefulWidget {
   const SearchFilterChips({
     super.key,
@@ -90,10 +96,95 @@ class SearchFilterChips extends StatefulWidget {
   static double rowHeight(BuildContext context) =>
       math.max(44, MediaQuery.textScalerOf(context).scale(14) * 1.45 + 24);
 
-  /// How tall the chips are with [filters]: one row, or two while Labels is
-  /// on.
-  static double heightFor(BuildContext context, SearchFilters filters) =>
-      rowHeight(context) * (filters.labelSearch ? 2 : 1);
+  /// How much narrower than the screen the chips are laid out: the pages
+  /// pad them by 16 on each side.
+  static const screenInset = 32.0;
+
+  /// The most lines of labels to choose.
+  static const maxLabelLines = 3;
+
+  /// The height of one line of labels to choose.
+  static double labelLineHeight(BuildContext context) => rowHeight(context) - 4;
+
+  /// How tall the chips are with [filters] and [labels]: one row, and while
+  /// Labels is on the lines of labels under it.
+  static double heightFor(
+    BuildContext context,
+    SearchFilters filters,
+    List<Label> labels,
+  ) {
+    final lines =
+        filters.labelSearch && labels.isNotEmpty
+            ? _labelLineCount(context, labels)
+            : 0;
+    return rowHeight(context) + lines * labelLineHeight(context);
+  }
+
+  static const _labelSpacing = 6.0;
+
+  /// About how wide the chip of [label] is: its name, its swatch and the
+  /// chip's padding. Only used to share labels out between lines, so
+  /// being a little off just makes them a little uneven.
+  static double _labelChipWidth(BuildContext context, Label label) {
+    final painter = TextPainter(
+      text: TextSpan(
+        text: label.name,
+        style: Theme.of(context).textTheme.labelLarge,
+      ),
+      textDirection: TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    final width = painter.width;
+    painter.dispose();
+    return width + 52;
+  }
+
+  /// How many lines [labels] need to fit the width, at most
+  /// [maxLabelLines].
+  static int _labelLineCount(BuildContext context, List<Label> labels) =>
+      _labelLines(context, labels, maxLabelLines).length;
+
+  /// [labels] shared out, in order, between as few lines as fit them in the
+  /// width, at most [maxLines], of about the same width. Past [maxLines]
+  /// lines they are as long as they need to be, and scroll.
+  static List<List<Label>> _labelLines(
+    BuildContext context,
+    List<Label> labels,
+    int maxLines,
+  ) {
+    if (labels.isEmpty) return const [];
+    final widths = [for (final l in labels) _labelChipWidth(context, l)];
+    final total =
+        widths.fold(0.0, (sum, w) => sum + w) +
+        _labelSpacing * (labels.length - 1);
+    final room = math.max(1.0, MediaQuery.sizeOf(context).width - screenInset);
+    final count = math.min(
+      math.min(maxLines, labels.length),
+      math.max(1, (total / room).ceil()),
+    );
+    if (count == 1) return [labels];
+    // Each line ends at the label whose middle passes its share.
+    final share = total / count;
+    final lines = <List<Label>>[];
+    var line = <Label>[];
+    var lineWidth = 0.0;
+    for (var i = 0; i < labels.length; i++) {
+      final w = widths[i];
+      var start = line.isEmpty ? 0.0 : lineWidth + _labelSpacing;
+      if (line.isNotEmpty &&
+          lines.length < count - 1 &&
+          start + w / 2 > share) {
+        lines.add(line);
+        line = [];
+        start = 0;
+      }
+      line.add(labels[i]);
+      lineWidth = start + w;
+    }
+    lines.add(line);
+    return lines;
+  }
 
   @override
   State<SearchFilterChips> createState() => _SearchFilterChipsState();
@@ -238,20 +329,24 @@ class _SearchFilterChipsState extends State<SearchFilterChips> {
       child: Align(alignment: Alignment.centerLeft, child: chips),
     );
     if (!filters.labelSearch) return chipsRow;
+    final lineCount = SearchFilterChips._labelLineCount(context, widget.labels);
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         chipsRow,
         SizedBox(
-          height: height,
-          child: Align(alignment: Alignment.centerLeft, child: _labelRow()),
+          height: lineCount * SearchFilterChips.labelLineHeight(context),
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: _labelRow(lineCount),
+          ),
         ),
       ],
     );
   }
 
-  Widget _labelRow() {
+  Widget _labelRow(int lineCount) {
     final labels = widget.labels;
     final filters = _filters;
     final query = widget.query ?? SearchQuery.empty;
@@ -275,15 +370,32 @@ class _SearchFilterChipsState extends State<SearchFilterChips> {
         style: TextStyle(color: _muted),
       );
     }
+    final lineHeight = SearchFilterChips.labelLineHeight(context);
+    final lines = SearchFilterChips._labelLines(context, [
+      ...chosen,
+      ...rest,
+    ], lineCount);
+    final chosenUids = {for (final item in chosen) item.uid};
     return SingleChildScrollView(
       key: const ValueKey('search-label-row'),
       controller: _labelScroll,
       scrollDirection: Axis.horizontal,
-      child: Row(
-        spacing: 6,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          for (final item in chosen) _labelChip(item, true),
-          for (final item in rest) _labelChip(item, false),
+          for (final line in lines)
+            SizedBox(
+              height: lineHeight,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                spacing: SearchFilterChips._labelSpacing,
+                children: [
+                  for (final item in line)
+                    _labelChip(item, chosenUids.contains(item.uid)),
+                ],
+              ),
+            ),
         ],
       ),
     );

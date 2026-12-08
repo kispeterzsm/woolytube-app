@@ -130,7 +130,7 @@ class _TrackRow extends ConsumerWidget {
           isPlayingProvider.select((playing) => playing.valueOrNull ?? false),
         );
     final state = _TrackState.of(track);
-    // Dots on the thumbnail: the row's text keeps all its room.
+    // Dots beside the ⋮, where the status shows: the text keeps its room.
     final allLabels = ref.watch(labelsProvider).valueOrNull ?? const <Label>[];
     final labels =
         track.labelUids == null
@@ -209,17 +209,6 @@ class _TrackRow extends ConsumerWidget {
                               ),
                             ),
                           ),
-                        if (labels.isNotEmpty)
-                          Positioned(
-                            left: 4,
-                            bottom: 4,
-                            child: IgnorePointer(
-                              child: LabelDots(
-                                key: ValueKey('track-labels-${track.id}'),
-                                labels: labels,
-                              ),
-                            ),
-                          ),
                       ],
                     ),
                   ),
@@ -258,15 +247,17 @@ class _TrackRow extends ConsumerWidget {
                 const SizedBox(width: 4),
                 SizedBox(
                   width: 24,
-                  child: Center(
-                    child:
+                  child: TrackStatusSlot(
+                    icon:
                         isPlaying
                             ? const Icon(
                               Icons.graphic_eq,
                               color: _accent,
                               size: 20,
                             )
-                            : _statusIcon(track.status, state),
+                            : _statusIcon(track.status),
+                    labels: labels,
+                    labelsKey: ValueKey('track-labels-${track.id}'),
                   ),
                 ),
                 IconButton(
@@ -506,15 +497,12 @@ Color _subtitleColor(Track track, _TrackState state) {
   return _muted;
 }
 
-Widget _statusIcon(String status, _TrackState state) {
+/// The status of a file that is not simply there: a whole file needs no
+/// mark (a kept one says so in its subtitle).
+Widget? _statusIcon(String status) {
   switch (status) {
     case 'complete':
-      final kept = state.hasLocalFile || state.replacementFailed;
-      return Icon(
-        kept ? Icons.check_circle_outline : Icons.check_circle,
-        color: kept ? const Color(0xFFAAAA66) : Colors.green,
-        size: 20,
-      );
+      return null;
     case 'downloading':
       return const SizedBox(
         width: 18,

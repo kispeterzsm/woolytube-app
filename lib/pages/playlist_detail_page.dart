@@ -1138,11 +1138,16 @@ class _PlaylistDetailPageState extends ConsumerState<PlaylistDetailPage> {
           lyricsLabel == null && filterLabels.isEmpty
               ? null
               : PreferredSize(
-                // The chips, and while Labels is on the labels to choose
-                // under them, above 4 of padding. The chips row is as tall
+                // The chips, and while Labels is on the lines of labels to
+                // choose under them, above 4 of padding. The chips row is as tall
                 // either way, so the chips stay put when Labels opens.
                 preferredSize: Size.fromHeight(
-                  SearchFilterChips.heightFor(context, chipFilters) + 4,
+                  SearchFilterChips.heightFor(
+                        context,
+                        chipFilters,
+                        filterLabels,
+                      ) +
+                      4,
                 ),
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),

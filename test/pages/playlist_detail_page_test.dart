@@ -1077,9 +1077,21 @@ void main() {
     await pumpPage(tester, tracks: tracks);
     Finder row(Track t) => find.byKey(ValueKey('track-row-${t.id}'));
 
-    // Dots on the labelled rows' thumbnails, none on the others.
+    // Dots beside the ⋮ of the labelled rows, none on the others, and no
+    // checkmark for the whole files.
     expect(find.byKey(ValueKey('track-labels-${song.id}')), findsOneWidget);
     expect(find.byKey(ValueKey('track-labels-${plain.id}')), findsNothing);
+    final dots = tester.getRect(
+      find.byKey(ValueKey('track-labels-${song.id}')),
+    );
+    expect(
+      dots.left,
+      greaterThan(
+        tester.getRect(find.byKey(ValueKey('track-subtitle-${song.id}'))).right,
+      ),
+    );
+    expect(find.byIcon(Icons.check_circle), findsNothing);
+    expect(find.byIcon(Icons.check_circle_outline), findsNothing);
 
     await tester.tap(find.byTooltip('Search tracks'));
     await tester.pumpAndSettle();
@@ -3129,8 +3141,8 @@ void main() {
           find.byKey(ValueKey('track-subtitle-${track.id}')),
         );
       }
-      // Two lines of title, as without labels: the dots are on the
-      // thumbnail, not in the text.
+      // Two lines of title, as without labels: the dots are beside the ⋮,
+      // not in the text.
       final title = find.textContaining('A song with quite a long name');
       expect(renderedLines(title.first).single, hasLength(2));
     });
@@ -3260,134 +3272,147 @@ void main() {
     });
 
     for (final scale in [1.0, 1.3, 2.0]) {
-      testWidgets('30 labels stay on one line that scrolls at text size '
-          '$scale', (tester) async {
-        usePhoneScreen(tester);
-        tester.platformDispatcher.textScaleFactorTestValue = scale;
-        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-        playlist = await insertTestPlaylist(
-          db,
-          url: 'lyrics-list',
-          name: 'less socially acceptable masterpieces',
-          lyricsMode: 'lyrics',
-        );
-        final made = <Label>[];
-        for (var i = 1; i <= 30; i++) {
-          made.add(
-            await labels.create(
-              i.isEven ? 'Label $i' : 'A longer label name $i',
-              0xFFE57373,
+      testWidgets(
+        '30 labels take three lines that scroll together at text size '
+        '$scale',
+        (tester) async {
+          usePhoneScreen(tester);
+          tester.platformDispatcher.textScaleFactorTestValue = scale;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          playlist = await insertTestPlaylist(
+            db,
+            url: 'lyrics-list',
+            name: 'less socially acceptable masterpieces',
+            lyricsMode: 'lyrics',
+          );
+          final made = <Label>[];
+          for (var i = 1; i <= 30; i++) {
+            made.add(
+              await labels.create(
+                i.isEven ? 'Label $i' : 'A longer label name $i',
+                0xFFE57373,
+              ),
+            );
+          }
+          await publishLabels();
+          final track = await insertTestTrack(
+            db,
+            playlistId: playlist.id,
+            title:
+                'A very long YouTube title (Official Music Video) [Remastered '
+                '2024] feat. Somebody Else',
+            status: 'complete',
+            filePath: '/tmp/1.m4a',
+            labelUids: encodeLabelUids([for (final l in made) l.uid]),
+          );
+          await pumpPage(tester, tracks: [track], opened: true);
+          await tester.tap(find.byTooltip('Search tracks'));
+          await tester.pumpAndSettle();
+          final labelsChip = find.byKey(const ValueKey('search-filter-labels'));
+          final chipTop = tester.getRect(labelsChip).top;
+          await tester.tap(labelsChip);
+          await tester.pumpAndSettle();
+          // The label row opens under the chips, which stay put.
+          expect(tester.getRect(labelsChip).top, moreOrLessEquals(chipTop));
+          await tester.enterText(find.byType(TextField), 'label');
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+
+          Finder option(Label l) =>
+              find.byKey(ValueKey('search-label-option-${l.uid}'));
+          final row = find.byKey(const ValueKey('search-label-row'));
+          final bar = tester.getRect(find.byType(AppBar));
+          // Three lines, the first label first, all inside the bar.
+          final tops = <double>{};
+          for (final label in made) {
+            final rect = tester.getRect(option(label));
+            tops.add(rect.top.roundToDouble());
+            expect(rect.bottom, lessThanOrEqualTo(bar.bottom));
+          }
+          expect(tops, hasLength(3));
+          final top = tester.getRect(option(made.first)).top;
+          expect(top.roundToDouble(), tops.reduce((a, b) => a < b ? a : b));
+          expect(
+            tester.getRect(option(made.last)).top,
+            greaterThan(tester.getRect(option(made.first)).bottom),
+          );
+          // The chips above it, whole and inside the bar too.
+          for (final key in ['search-filter-lyrics', 'search-filter-labels']) {
+            final chip = tester.getRect(find.byKey(ValueKey(key)));
+            expect(chip.bottom, lessThanOrEqualTo(top), reason: key);
+            expect(chip.right, lessThanOrEqualTo(411), reason: key);
+            expect(chip.top, greaterThanOrEqualTo(bar.top), reason: key);
+          }
+          expect(
+            tester.getRect(find.byType(TextField)).bottom,
+            lessThanOrEqualTo(
+              tester
+                  .getRect(find.byKey(const ValueKey('search-filter-labels')))
+                  .top,
             ),
           );
-        }
-        await publishLabels();
-        final track = await insertTestTrack(
-          db,
-          playlistId: playlist.id,
-          title:
-              'A very long YouTube title (Official Music Video) [Remastered '
-              '2024] feat. Somebody Else',
-          status: 'complete',
-          filePath: '/tmp/1.m4a',
-          labelUids: encodeLabelUids([for (final l in made) l.uid]),
-        );
-        await pumpPage(tester, tracks: [track], opened: true);
-        await tester.tap(find.byTooltip('Search tracks'));
-        await tester.pumpAndSettle();
-        final labelsChip = find.byKey(const ValueKey('search-filter-labels'));
-        final chipTop = tester.getRect(labelsChip).top;
-        await tester.tap(labelsChip);
-        await tester.pumpAndSettle();
-        // The label row opens under the chips, which stay put.
-        expect(tester.getRect(labelsChip).top, moreOrLessEquals(chipTop));
-        await tester.enterText(find.byType(TextField), 'label');
-        await tester.pumpAndSettle();
-        expect(tester.takeException(), isNull);
+          // It scrolls sideways to the last label.
+          expect(tester.getRect(option(made.last)).left, greaterThan(411));
+          await tester.dragUntilVisible(
+            option(made.last),
+            row,
+            const Offset(-300, 0),
+          );
+          await tester.pumpAndSettle();
+          expect(
+            tester.getRect(option(made.last)).right,
+            lessThanOrEqualTo(411),
+          );
 
-        Finder option(Label l) =>
-            find.byKey(ValueKey('search-label-option-${l.uid}'));
-        final row = find.byKey(const ValueKey('search-label-row'));
-        final bar = tester.getRect(find.byType(AppBar));
-        // One line: every label at the same height, inside the bar.
-        final top = tester.getRect(option(made.first)).top;
-        for (final label in made) {
-          final rect = tester.getRect(option(label));
-          expect(rect.top, moreOrLessEquals(top), reason: label.name);
-          expect(rect.bottom, lessThanOrEqualTo(bar.bottom));
-        }
-        // The chips above it, whole and inside the bar too.
-        for (final key in ['search-filter-lyrics', 'search-filter-labels']) {
-          final chip = tester.getRect(find.byKey(ValueKey(key)));
-          expect(chip.bottom, lessThanOrEqualTo(top), reason: key);
-          expect(chip.right, lessThanOrEqualTo(411), reason: key);
-          expect(chip.top, greaterThanOrEqualTo(bar.top), reason: key);
-        }
-        expect(
-          tester.getRect(find.byType(TextField)).bottom,
-          lessThanOrEqualTo(
-            tester
-                .getRect(find.byKey(const ValueKey('search-filter-labels')))
-                .top,
-          ),
-        );
-        // It scrolls sideways to the last label.
-        expect(tester.getRect(option(made.last)).left, greaterThan(411));
-        await tester.dragUntilVisible(
-          option(made.last),
-          row,
-          const Offset(-300, 0),
-        );
-        await tester.pumpAndSettle();
-        expect(tester.getRect(option(made.last)).right, lessThanOrEqualTo(411));
+          // Chosen far along, it moves to the front, and the row with it.
+          bool chosen(Label l) => tester.widget<FilterChip>(option(l)).selected;
+          await tester.tap(option(made.last));
+          await tester.pumpAndSettle();
+          expect(chosen(made.last), isTrue);
+          var rect = tester.getRect(option(made.last));
+          expect(rect.left, greaterThanOrEqualTo(0));
+          expect(rect.right, lessThanOrEqualTo(411));
+          expect(rect.left, lessThan(tester.getRect(option(made.first)).left));
+          // A second one: the All labels switch shows beside the Labels chip,
+          // whole, and the label row does not move.
+          await tester.dragUntilVisible(
+            option(made[20]),
+            row,
+            const Offset(-300, 0),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(option(made[20]));
+          await tester.pumpAndSettle();
+          expect(chosen(made[20]), isTrue);
+          rect = tester.getRect(option(made[20]));
+          expect(rect.left, greaterThanOrEqualTo(0));
+          expect(rect.left, lessThan(411));
+          final match = find.byKey(const ValueKey('search-label-match'));
+          expectNotCut(tester, match);
+          // At a large text size the chips row scrolls to show it.
+          expect(tester.getRect(match).left, greaterThanOrEqualTo(0));
+          expect(tester.getRect(match).right, lessThanOrEqualTo(411));
+          expect(
+            tester.getRect(match).center.dy,
+            moreOrLessEquals(tester.getRect(labelsChip).center.dy),
+          );
+          expect(tester.getRect(option(made.last)).top, moreOrLessEquals(top));
+          expect(find.text('All labels'), findsOneWidget);
+          expect(tester.getRect(labelsChip).top, moreOrLessEquals(chipTop));
 
-        // Chosen far along, it moves to the front, and the row with it.
-        bool chosen(Label l) => tester.widget<FilterChip>(option(l)).selected;
-        await tester.tap(option(made.last));
-        await tester.pumpAndSettle();
-        expect(chosen(made.last), isTrue);
-        var rect = tester.getRect(option(made.last));
-        expect(rect.left, greaterThanOrEqualTo(0));
-        expect(rect.right, lessThanOrEqualTo(411));
-        expect(rect.left, lessThan(tester.getRect(option(made.first)).left));
-        // A second one: the All labels switch shows beside the Labels chip,
-        // whole, and the label row does not move.
-        await tester.dragUntilVisible(
-          option(made[20]),
-          row,
-          const Offset(-300, 0),
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(option(made[20]));
-        await tester.pumpAndSettle();
-        expect(chosen(made[20]), isTrue);
-        rect = tester.getRect(option(made[20]));
-        expect(rect.left, greaterThanOrEqualTo(0));
-        expect(rect.left, lessThan(411));
-        final match = find.byKey(const ValueKey('search-label-match'));
-        expectNotCut(tester, match);
-        // At a large text size the chips row scrolls to show it.
-        expect(tester.getRect(match).left, greaterThanOrEqualTo(0));
-        expect(tester.getRect(match).right, lessThanOrEqualTo(411));
-        expect(
-          tester.getRect(match).center.dy,
-          moreOrLessEquals(tester.getRect(labelsChip).center.dy),
-        );
-        expect(tester.getRect(option(made.last)).top, moreOrLessEquals(top));
-        expect(find.text('All labels'), findsOneWidget);
-        expect(tester.getRect(labelsChip).top, moreOrLessEquals(chipTop));
-
-        // The results start under the bar, their count whole.
-        final count = find.byKey(
-          const ValueKey('playlist-search-result-count'),
-        );
-        expectNotCut(tester, count);
-        expect(tester.getRect(count).top, greaterThanOrEqualTo(bar.bottom));
-        expect(
-          tester.getRect(find.byKey(ValueKey('track-row-${track.id}'))).top,
-          greaterThanOrEqualTo(bar.bottom),
-        );
-        expect(tester.takeException(), isNull);
-      });
+          // The results start under the bar, their count whole.
+          final count = find.byKey(
+            const ValueKey('playlist-search-result-count'),
+          );
+          expectNotCut(tester, count);
+          expect(tester.getRect(count).top, greaterThanOrEqualTo(bar.bottom));
+          expect(
+            tester.getRect(find.byKey(ValueKey('track-row-${track.id}'))).top,
+            greaterThanOrEqualTo(bar.bottom),
+          );
+          expect(tester.takeException(), isNull);
+        },
+      );
     }
   });
 }
