@@ -314,8 +314,10 @@ void main() {
 
 /// Turns a current database into what schema 15 left on a device: no
 /// lyrics tables, no `playlists.lyrics_mode`, no subtitle columns and no
-/// `playlists.shuffle_chapters`, and no labels.
+/// `playlists.shuffle_chapters`, no labels, and no per-playlist shuffle
+/// and autoplay.
 Future<void> downgradeToSchema15(AppDatabase db) async {
+  await removePlaylistModesSchema(db);
   for (final name in [
     'trg_lyrics_fts_insert',
     'trg_lyrics_fts_delete',

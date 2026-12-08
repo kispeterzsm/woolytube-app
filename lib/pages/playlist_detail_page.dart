@@ -1006,6 +1006,18 @@ class _PlaylistDetailPageState extends ConsumerState<PlaylistDetailPage> {
     );
   }
 
+  /// Saves a tap on this page's Shuffle or Autoplay switch. The [done]
+  /// message shows at once; a failed save replaces it (the switch stays as
+  /// it was).
+  Future<void> _saveMode(Future<void> save, String done) async {
+    _showModeFeedback(done);
+    try {
+      await save;
+    } catch (e) {
+      if (mounted) _showModeFeedback('Could not save: ${_errorText(e)}');
+    }
+  }
+
   void _openPlaylistSettings() {
     Navigator.of(context).push(
       MaterialPageRoute(
@@ -1358,23 +1370,29 @@ class _PlaylistDetailPageState extends ConsumerState<PlaylistDetailPage> {
           ),
           _ModeChip(
             key: const ValueKey('playlist-mode-shuffle'),
-            provider: shuffleEnabledProvider,
+            // This playlist's own (see playlistModesProvider).
+            provider: playlistModesProvider(
+              widget.playlistId,
+            ).select((modes) => AsyncValue<bool>.data(modes.shuffle)),
             defaultValue: false,
             label: 'Shuffle',
             icon: Icons.shuffle,
             tooltip: (on) => on ? 'Shuffle is on' : 'Shuffle is off',
-            onToggle: (on) {
-              playback.toggleShuffle();
-              _showModeFeedback(
-                on
-                    ? 'Shuffle off: tracks play in playlist order'
-                    : 'Shuffle on: tracks play in random order',
-              );
-            },
+            onToggle:
+                (on) => unawaited(
+                  _saveMode(
+                    playback.setPlaylistShuffle(widget.playlistId, !on),
+                    on
+                        ? 'Shuffle off: tracks play in playlist order'
+                        : 'Shuffle on: tracks play in random order',
+                  ),
+                ),
           ),
           _ModeChip(
             key: const ValueKey('playlist-mode-autoplay'),
-            provider: autoplayEnabledProvider,
+            provider: playlistModesProvider(
+              widget.playlistId,
+            ).select((modes) => AsyncValue<bool>.data(modes.autoplay)),
             defaultValue: true,
             label: 'Autoplay',
             icon: Icons.playlist_play,
@@ -1383,14 +1401,15 @@ class _PlaylistDetailPageState extends ConsumerState<PlaylistDetailPage> {
                     on
                         ? 'Autoplay is on: the next track starts by itself'
                         : 'Autoplay is off: playback stops after each track',
-            onToggle: (on) {
-              playback.toggleAutoplay();
-              _showModeFeedback(
-                on
-                    ? 'Autoplay off: playback stops after each track'
-                    : 'Autoplay on: the next track starts by itself',
-              );
-            },
+            onToggle:
+                (on) => unawaited(
+                  _saveMode(
+                    playback.setPlaylistAutoplay(widget.playlistId, !on),
+                    on
+                        ? 'Autoplay off: playback stops after each track'
+                        : 'Autoplay on: the next track starts by itself',
+                  ),
+                ),
           ),
           if (isVideoPlaylist)
             _ModeChip(

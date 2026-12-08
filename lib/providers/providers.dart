@@ -13,6 +13,7 @@ import '../services/log_service.dart';
 import '../services/loudness_service.dart';
 import '../services/loudness_mirror.dart';
 import '../services/metadata_service.dart';
+import '../services/playback_modes.dart';
 import '../services/notification_service.dart';
 import '../services/phone_permission.dart';
 import '../services/update_service.dart';
@@ -732,6 +733,32 @@ final initProvider = FutureProvider<bool>((ref) async {
 // Playlist streams
 final playlistsProvider = StreamProvider<List<Playlist>>((ref) {
   return ref.watch(playlistServiceProvider).watchAllPlaylists();
+});
+
+/// Shuffle and autoplay as playlist [playlistId] plays them, for its page's
+/// switches: the player's own while its queue plays (or with "Same for all
+/// playlists"), else the playlist's remembered values over the shared ones.
+final playlistModesProvider = Provider.family<PlaybackModes, int>((
+  ref,
+  playlistId,
+) {
+  final perPlaylist = ref.watch(modesPerPlaylistProvider).valueOrNull ?? true;
+  final queuePlaylist = ref.watch(queuePlaylistIdProvider).valueOrNull;
+  if (!perPlaylist || queuePlaylist == playlistId) {
+    return PlaybackModes(
+      shuffle: ref.watch(shuffleEnabledProvider).valueOrNull ?? false,
+      autoplay: ref.watch(autoplayEnabledProvider).valueOrNull ?? true,
+    );
+  }
+  final shared =
+      ref.watch(sharedPlaybackModesProvider).valueOrNull ??
+      const PlaybackModes();
+  final playlist = ref.watch(
+    playlistsProvider.select(
+      (all) => all.valueOrNull?.where((p) => p.id == playlistId).firstOrNull,
+    ),
+  );
+  return playlistModes(playlist, shared, perPlaylist: true);
 });
 
 /// Every track of the library. Expensive to keep up to date (the whole

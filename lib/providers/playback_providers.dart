@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/database.dart';
 import '../services/audio_processing.dart';
 import '../services/chapter_playback.dart';
+import '../services/playback_modes.dart';
 import '../services/playback_service.dart';
 import '../services/audio_handler.dart';
 import '../services/picture_in_picture_service.dart';
@@ -127,6 +128,22 @@ final shuffleEnabledProvider = StreamProvider<bool>((ref) {
 
 final autoplayEnabledProvider = StreamProvider<bool>((ref) {
   return ref.watch(playbackServiceProvider).autoplayEnabledStream;
+});
+
+/// Settings > "Shuffle and autoplay": true = Remember per playlist.
+final modesPerPlaylistProvider = StreamProvider<bool>((ref) {
+  return ref.watch(playbackServiceProvider).modesPerPlaylistStream;
+});
+
+/// The shared shuffle and autoplay (see `PlaybackService.sharedModes`).
+final sharedPlaybackModesProvider = StreamProvider<PlaybackModes>((ref) {
+  return ref.watch(playbackServiceProvider).sharedModesStream;
+});
+
+/// The playlist the playing queue was started from; null for a queue that
+/// mixes playlists or when nothing plays.
+final queuePlaylistIdProvider = StreamProvider<int?>((ref) {
+  return ref.watch(playbackServiceProvider).queuePlaylistIdStream;
 });
 
 final audioOnlyModeProvider = StreamProvider<bool>((ref) {

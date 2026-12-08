@@ -68,6 +68,10 @@ class PlaybackPreferences {
   final bool? autoplay;
   final bool? audioOnly;
   final bool? planeMode;
+
+  /// Settings > "Shuffle and autoplay": true (or absent) = each playlist
+  /// remembers its own, false = the same for all playlists.
+  final bool? modesPerPlaylist;
   final PlaybackSession? session;
 
   const PlaybackPreferences({
@@ -75,6 +79,7 @@ class PlaybackPreferences {
     this.autoplay,
     this.audioOnly,
     this.planeMode,
+    this.modesPerPlaylist,
     this.session,
   });
 
@@ -83,6 +88,7 @@ class PlaybackPreferences {
     bool? autoplay,
     bool? audioOnly,
     bool? planeMode,
+    bool? modesPerPlaylist,
     PlaybackSession? session,
     bool clearSession = false,
   }) => PlaybackPreferences(
@@ -90,6 +96,7 @@ class PlaybackPreferences {
     autoplay: autoplay ?? this.autoplay,
     audioOnly: audioOnly ?? this.audioOnly,
     planeMode: planeMode ?? this.planeMode,
+    modesPerPlaylist: modesPerPlaylist ?? this.modesPerPlaylist,
     session: clearSession ? null : (session ?? this.session),
   );
 }
@@ -102,6 +109,7 @@ abstract interface class PlaybackSettingsStore {
   Future<void> saveAutoplay(bool enabled);
   Future<void> saveAudioOnly(bool enabled);
   Future<void> savePlaneMode(bool enabled);
+  Future<void> saveModesPerPlaylist(bool enabled);
 
   /// Null forgets the session (after an explicit stop).
   Future<void> saveSession(PlaybackSession? session);
@@ -116,6 +124,7 @@ class SharedPreferencesPlaybackSettingsStore implements PlaybackSettingsStore {
   static const autoplayKey = 'playback_autoplay';
   static const audioOnlyKey = 'playback_audio_only';
   static const planeModeKey = 'playback_plane_mode';
+  static const modesPerPlaylistKey = 'playback_modes_per_playlist';
   static const sessionKey = 'playback_last_session';
 
   final Future<SharedPreferences> Function() _preferencesLoader;
@@ -135,6 +144,7 @@ class SharedPreferencesPlaybackSettingsStore implements PlaybackSettingsStore {
       autoplay: preferences.getBool(autoplayKey),
       audioOnly: preferences.getBool(audioOnlyKey),
       planeMode: preferences.getBool(planeModeKey),
+      modesPerPlaylist: preferences.getBool(modesPerPlaylistKey),
       session: session,
     );
   }
@@ -152,6 +162,10 @@ class SharedPreferencesPlaybackSettingsStore implements PlaybackSettingsStore {
   @override
   Future<void> savePlaneMode(bool enabled) =>
       _saveOption(planeModeKey, enabled);
+
+  @override
+  Future<void> saveModesPerPlaylist(bool enabled) =>
+      _saveOption(modesPerPlaylistKey, enabled);
 
   /// Stores one of the owner's options, which the settings backup keeps.
   /// The last song ([saveSession]) is not one of them.
@@ -200,6 +214,11 @@ class MemoryPlaybackSettingsStore implements PlaybackSettingsStore {
   @override
   Future<void> savePlaneMode(bool enabled) async {
     preferences = preferences.copyWith(planeMode: enabled);
+  }
+
+  @override
+  Future<void> saveModesPerPlaylist(bool enabled) async {
+    preferences = preferences.copyWith(modesPerPlaylist: enabled);
   }
 
   @override

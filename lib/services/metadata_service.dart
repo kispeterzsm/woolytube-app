@@ -184,6 +184,12 @@ class DiscoveredPlaylist {
   /// `Playlists.shuffleChapters`.
   final bool shuffleChapters;
 
+  /// `Playlists.shuffle`: null = the shared value.
+  final bool? shuffle;
+
+  /// `Playlists.autoplay`: null = the shared value.
+  final bool? autoplay;
+
   /// The names and colors of the labels the playlist's files and chapters
   /// carry.
   final List<PortableLabel> labels;
@@ -211,6 +217,8 @@ class DiscoveredPlaylist {
     this.downloadSubtitles = false,
     this.subtitleLanguages,
     this.shuffleChapters = false,
+    this.shuffle,
+    this.autoplay,
     this.labels = const [],
   });
 }
@@ -1978,6 +1986,8 @@ phone, copy them there, install WoolyTube and tap "Import all".
           downloadSubtitles: Value(discovered.downloadSubtitles),
           subtitleLanguages: Value(discovered.subtitleLanguages),
           shuffleChapters: Value(discovered.shuffleChapters),
+          shuffle: Value(discovered.shuffle),
+          autoplay: Value(discovered.autoplay),
         ),
       );
 
@@ -2269,6 +2279,8 @@ phone, copy them there, install WoolyTube and tap "Import all".
       // A hand-edited list must not reach yt-dlp unchecked.
       subtitleLanguages: subtitleLanguagesOrNull(pl['subtitleLanguages']),
       shuffleChapters: pl['shuffleChapters'] == true,
+      shuffle: pl['shuffle'] is bool ? pl['shuffle'] as bool : null,
+      autoplay: pl['autoplay'] is bool ? pl['autoplay'] as bool : null,
       labels: PortableLabel.listFromJson(json['labels']),
     );
   }
@@ -2424,6 +2436,8 @@ const sidecarPlaylistKeys = {
   'downloadSubtitles',
   'subtitleLanguages',
   'shuffleChapters',
+  'shuffle',
+  'autoplay',
 };
 const sidecarTrackKeys = {
   'index',
@@ -2582,6 +2596,8 @@ Map<String, Object?> buildSidecarData(
       if (playlist.subtitleLanguages != null)
         'subtitleLanguages': playlist.subtitleLanguages,
       if (playlist.shuffleChapters) 'shuffleChapters': true,
+      if (playlist.shuffle != null) 'shuffle': playlist.shuffle,
+      if (playlist.autoplay != null) 'autoplay': playlist.autoplay,
     },
     'tracks': tracksJson,
     if (labelsJson.isNotEmpty) 'labels': labelsJson,

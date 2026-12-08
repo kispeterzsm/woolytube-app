@@ -529,6 +529,55 @@ void main() {
     expect((await metadata.readFolder(folder))!.shuffleChapters, isFalse);
   });
 
+  test('the playlist\'s own shuffle and autoplay round-trip', () async {
+    final source = await insertTestPlaylist(
+      db,
+      outputPath: folder,
+      shuffle: true,
+      autoplay: false,
+    );
+    await metadata.writeMetadata(source, const []);
+    final file = File(p.join(folder, 'woolytube_meta.json'));
+    final sidecar =
+        jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+    expect((sidecar['playlist'] as Map)['shuffle'], isTrue);
+    expect((sidecar['playlist'] as Map)['autoplay'], isFalse);
+
+    final fresh = openTestDatabase();
+    addTearDown(fresh.close);
+    final restore = MetadataService(fresh);
+    final discovered = (await restore.readFolder(folder))!;
+    expect(discovered.shuffle, isTrue);
+    expect(discovered.autoplay, isFalse);
+    final imported = await fresh.getPlaylist(
+      await restore.importPlaylist(discovered),
+    );
+    expect(imported.shuffle, isTrue);
+    expect(imported.autoplay, isFalse);
+
+    // Unset (the shared values) is left out, and a sidecar without the
+    // keys (an older version's) imports as unset.
+    await db.updatePlaylistFields(
+      source.id,
+      const PlaylistsCompanion(shuffle: Value(null), autoplay: Value(null)),
+    );
+    await metadata.writeMetadata(await db.getPlaylist(source.id), const []);
+    final unset = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+    expect((unset['playlist'] as Map).containsKey('shuffle'), isFalse);
+    expect((unset['playlist'] as Map).containsKey('autoplay'), isFalse);
+    final read = (await metadata.readFolder(folder))!;
+    expect(read.shuffle, isNull);
+    expect(read.autoplay, isNull);
+
+    // Anything but a bool reads as unset.
+    (unset['playlist'] as Map)['shuffle'] = 'yes';
+    (unset['playlist'] as Map)['autoplay'] = 1;
+    await file.writeAsString(jsonEncode(unset));
+    final odd = (await metadata.readFolder(folder))!;
+    expect(odd.shuffle, isNull);
+    expect(odd.autoplay, isNull);
+  });
+
   test('the subtitle choice round-trips and is left out when off', () async {
     final source = await insertTestPlaylist(
       db,
@@ -1163,6 +1212,8 @@ void main() {
         downloadSubtitles: true,
         subtitleLanguages: 'en',
         shuffleChapters: true,
+        shuffle: true,
+        autoplay: false,
       );
       final rock = await LabelService(db).create('Rock', 0xffe53935);
       final track = await insertTestTrack(

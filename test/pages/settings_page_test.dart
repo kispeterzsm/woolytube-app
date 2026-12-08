@@ -141,6 +141,49 @@ void main() {
     expect(find.byType(DebugLogPage), findsOneWidget);
   });
 
+  testWidgets('Shuffle and autoplay are per playlist or the same for all', (
+    tester,
+  ) async {
+    final player = _Player();
+    await pumpSettings(
+      tester,
+      overrides: [playbackServiceProvider.overrideWithValue(player)],
+    );
+    double top(Finder finder) => tester.getTopLeft(finder).dy;
+    final row = find.byKey(const ValueKey('playback-modes-scope'));
+    expect(find.text('Shuffle and autoplay'), findsOneWidget);
+    // Under Playback, after the pause setting.
+    expect(
+      top(row),
+      inExclusiveRange(
+        top(find.text('Pause when other apps play sound')),
+        top(find.widgetWithText(SettingsSectionHeader, 'Troubleshooting')),
+      ),
+    );
+    SegmentedButton<bool> button() => tester.widget<SegmentedButton<bool>>(
+      find.descendant(of: row, matching: find.byType(SegmentedButton<bool>)),
+    );
+    expect(button().selected, {true});
+    expect(find.textContaining('Remember per playlist'), findsOneWidget);
+    // Tapping one search result uses (and saves) its playlist's own;
+    // only songs from several playlists use the shared ones.
+    expect(
+      find.textContaining('also when you play its songs from search'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('from several playlists at once'),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.text('Same for all'));
+    await tester.pumpAndSettle();
+    expect(player.modesPerPlaylistChoices, [false]);
+    expect(button().selected, {false});
+    expect(find.textContaining('Same for all playlists'), findsOneWidget);
+    expect(find.textContaining('Remember per playlist'), findsNothing);
+  });
+
   group('Pause while the phone rings', () {
     final tile = find.byKey(const ValueKey('pause-while-ringing'));
     SwitchListTile ringSwitch(WidgetTester tester) =>
@@ -186,7 +229,7 @@ void main() {
         top(tile),
         inExclusiveRange(
           top(find.text('Pause when other apps play sound')),
-          top(find.widgetWithText(SettingsSectionHeader, 'Troubleshooting')),
+          top(find.byKey(const ValueKey('playback-modes-scope'))),
         ),
       );
     });
@@ -483,6 +526,22 @@ class _Player implements PlaybackService {
   }
 
   bool fail = false;
+  final modesPerPlaylistChoices = <bool>[];
+  final _modesPerPlaylist = StreamController<bool>.broadcast();
+  bool _perPlaylist = true;
+
+  @override
+  Stream<bool> get modesPerPlaylistStream async* {
+    yield _perPlaylist;
+    yield* _modesPerPlaylist.stream;
+  }
+
+  @override
+  Future<void> setModesPerPlaylist(bool enabled) async {
+    modesPerPlaylistChoices.add(enabled);
+    _perPlaylist = enabled;
+    _modesPerPlaylist.add(enabled);
+  }
 
   @override
   Future<void> setPauseOnAudioInterruption(bool enabled) async {

@@ -474,7 +474,9 @@ void main() {
         status: 'complete',
         filePath: media.path,
       );
-      // Added in schema 21 (its triggers read chapters_json).
+      // Added in schemas 22 and 21 (the label triggers read
+      // chapters_json).
+      await removePlaylistModesSchema(database);
       await removeLabelSchema(database);
       await database.customStatement(
         'ALTER TABLE playlists DROP COLUMN play_chapters',

@@ -31,6 +31,8 @@ Future<Playlist> insertTestPlaylist(
   bool downloadSubtitles = false,
   String? subtitleLanguages,
   bool shuffleChapters = false,
+  bool? shuffle,
+  bool? autoplay,
 }) async {
   final id = await db.insertPlaylist(
     PlaylistsCompanion.insert(
@@ -56,6 +58,8 @@ Future<Playlist> insertTestPlaylist(
       downloadSubtitles: Value(downloadSubtitles),
       subtitleLanguages: Value(subtitleLanguages),
       shuffleChapters: Value(shuffleChapters),
+      shuffle: Value(shuffle),
+      autoplay: Value(autoplay),
     ),
   );
   return db.getPlaylist(id);
@@ -121,4 +125,22 @@ Future<Track> insertTestTrack(
 Future<void> removeLabelSchema(AppDatabase db) async {
   await db.customStatement('DROP TABLE labels');
   await db.customStatement('ALTER TABLE tracks DROP COLUMN label_uids');
+}
+
+/// Removes what schema 22 added (`playlists.shuffle` and
+/// `playlists.autoplay`), with the playlist trigger remade without them, so
+/// a current database looks like an older one. Call it first: older
+/// schemas' steps drop columns and the trigger after it.
+Future<void> removePlaylistModesSchema(AppDatabase db) async {
+  final trigger = (await db
+          .customSelect(
+            'SELECT sql FROM sqlite_master '
+            "WHERE name = 'trg_rev_playlists_update'",
+          )
+          .getSingle())
+      .read<String>('sql');
+  await db.customStatement('DROP TRIGGER trg_rev_playlists_update');
+  await db.customStatement('ALTER TABLE playlists DROP COLUMN shuffle');
+  await db.customStatement('ALTER TABLE playlists DROP COLUMN autoplay');
+  await db.customStatement(trigger.replaceAll(', "shuffle", "autoplay"', ''));
 }

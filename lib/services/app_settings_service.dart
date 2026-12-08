@@ -105,6 +105,11 @@ class AppSettingsService {
     ),
     BackedUpSetting(
       playerSection,
+      SharedPreferencesPlaybackSettingsStore.modesPerPlaylistKey,
+      _acceptBool,
+    ),
+    BackedUpSetting(
+      playerSection,
       SharedPreferencesPlaybackSettingsStore.audioOnlyKey,
       _acceptBool,
     ),

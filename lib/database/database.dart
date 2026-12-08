@@ -74,6 +74,14 @@ class Playlists extends Table {
   /// can choose for itself (`ChapterData.shuffleChapters`).
   BoolColumn get shuffleChapters =>
       boolean().withDefault(const Constant(false))();
+
+  /// Shuffle for a queue started from this playlist, when each playlist
+  /// remembers its own (Settings > "Shuffle and autoplay"); null = the
+  /// shared value. Not the same as [shuffleChapters]. Schema 22.
+  BoolColumn get shuffle => boolean().nullable()();
+
+  /// Autoplay likewise; null = the shared value. Schema 22.
+  BoolColumn get autoplay => boolean().nullable()();
 }
 
 class Tracks extends Table {
@@ -325,7 +333,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 21;
+  int get schemaVersion => 22;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -479,6 +487,16 @@ class AppDatabase extends _$AppDatabase {
         // The track triggers fire on any column, so the new one is
         // already counted; the label triggers are new.
         await _createLabelTracking();
+      }
+      if (from < 22) {
+        // Per-playlist shuffle and autoplay. null = the shared value, so
+        // upgrading users keep what they had.
+        await migrator.addColumn(playlists, playlists.shuffle);
+        await migrator.addColumn(playlists, playlists.autoplay);
+        await customStatement(
+          'DROP TRIGGER IF EXISTS trg_rev_playlists_update',
+        );
+        await _createRevisionTracking();
       }
     },
   );

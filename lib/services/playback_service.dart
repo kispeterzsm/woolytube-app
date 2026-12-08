@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math';
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter/foundation.dart' show debugPrint, listEquals;
 import 'package:media_kit/media_kit.dart' hide Track, Playlist, Tracks;
 import 'package:media_kit/media_kit.dart' as media show Tracks;
@@ -14,6 +15,7 @@ import 'chapter_playback.dart';
 import 'chapters.dart';
 import 'loudness_service.dart';
 import 'metadata_service.dart';
+import 'playback_modes.dart';
 import 'playback_notification_controller.dart';
 import 'playback_settings_store.dart';
 import 'picture_in_picture_service.dart';
@@ -294,6 +296,22 @@ class PlaybackService
   final _queueIndex = BehaviorSubject<int>.seeded(0);
   final _shuffleEnabled = BehaviorSubject<bool>.seeded(false);
   final _autoplayEnabled = BehaviorSubject<bool>.seeded(true);
+
+  /// The shared shuffle and autoplay (see [PlaybackModes]): for every
+  /// playlist with "Same for all playlists", else for queues mixing
+  /// playlists and for playlists that never chose their own.
+  final _sharedModes = BehaviorSubject<PlaybackModes>.seeded(
+    const PlaybackModes(),
+  );
+
+  /// Settings > "Shuffle and autoplay": true = Remember per playlist.
+  final _modesPerPlaylist = BehaviorSubject<bool>.seeded(true);
+
+  /// The playlist the queue was started from, whose shuffle and autoplay
+  /// the player uses when each playlist remembers its own; null when the
+  /// queue mixes playlists or nothing plays. Up next additions don't
+  /// change it.
+  final _queuePlaylistId = BehaviorSubject<int?>.seeded(null);
   final _audioOnlyMode = BehaviorSubject<bool>.seeded(false);
   final _audioSettings = BehaviorSubject<AudioProcessingSettings>.seeded(
     const AudioProcessingSettings(),
@@ -323,6 +341,10 @@ class PlaybackService
   @override
   Stream<bool> get shuffleEnabledStream => _shuffleEnabled.stream.distinct();
   Stream<bool> get autoplayEnabledStream => _autoplayEnabled.stream.distinct();
+  Stream<PlaybackModes> get sharedModesStream => _sharedModes.stream.distinct();
+  Stream<bool> get modesPerPlaylistStream =>
+      _modesPerPlaylist.stream.distinct();
+  Stream<int?> get queuePlaylistIdStream => _queuePlaylistId.stream.distinct();
   Stream<bool> get audioOnlyModeStream => _audioOnlyMode.stream.distinct();
 
   /// Plane mode: songs are evened out and their quiet parts lifted, so they
@@ -400,6 +422,14 @@ class PlaybackService
   @override
   bool get shuffleEnabled => _shuffleEnabled.value;
   bool get autoplayEnabled => _autoplayEnabled.value;
+  PlaybackModes get sharedModes => _sharedModes.value;
+
+  /// Settings > "Shuffle and autoplay": true = each playlist remembers its
+  /// own, false = the same for all playlists.
+  bool get modesPerPlaylist => _modesPerPlaylist.value;
+
+  /// The playlist the queue was started from (see [_queuePlaylistId]).
+  int? get queuePlaylistId => _queuePlaylistId.value;
   @override
   bool get audioOnlyMode => _audioOnlyMode.value;
   bool get stopAfterCurrent => _stopAfterCurrent.value;
@@ -455,8 +485,9 @@ class PlaybackService
   List<PlaybackSponsorBlockSegment> _visibleSegments = const [];
   bool _isSeekingPastSegment = false;
 
-  /// [settingsStore] remembers shuffle, autoplay, audio-only and the last
-  /// song across restarts. When it is omitted, the app's shared preferences
+  /// [settingsStore] remembers the shared shuffle and autoplay, whether
+  /// each playlist keeps its own (those are saved in the database),
+  /// audio-only and the last song across restarts. When it is omitted, the app's shared preferences
   /// are used for a real player and nothing is remembered when a test passes
   /// its own [player].
   ///
@@ -821,6 +852,8 @@ class PlaybackService
       reportMessage('Nothing to play');
       return;
     }
+    final queuePlaylistId = _playlistOf(groups);
+    final modes = await _startModes(queuePlaylistId);
     if (startAt != null && chapterId == null && selected != null) {
       chapterId = _chapterAt(groups, selected.id, startAt);
     }
@@ -842,6 +875,10 @@ class PlaybackService
       }
     }
     if (!await _requestFocus()) return;
+    // Only now, so a refused start leaves the queue's playlist and modes
+    // as they were.
+    _queuePlaylistId.add(queuePlaylistId);
+    _useModes(modes);
     _pendingSkipTarget = null;
     _skipOrigin = null;
     _resumeAfterEdit = null;
@@ -1682,11 +1719,17 @@ class PlaybackService
       await _editOtherFile(fresh, null);
       return;
     }
+    final queuePlaylistId = _playlistOf(groups);
+    final modes = await _startModes(queuePlaylistId);
     if (!await _requestFocus()) _editFailed(_LoadResult.focusDenied);
     _pendingSkipTarget = null;
     _skipOrigin = null;
     _resumeAfterEdit = null;
     final snapshot = _albumQueue.snapshot();
+    final previousPlaylistId = _queuePlaylistId.value;
+    final previousModes = _liveModes;
+    _queuePlaylistId.add(queuePlaylistId);
+    _useModes(modes);
     final first = _albumQueue.start(
       groups,
       trackId: fresh.id,
@@ -1699,6 +1742,9 @@ class PlaybackService
             ? _LoadResult.openFailed
             : await _loadAndPlay(first, filePath: path, reportFailure: false);
     if (result == _LoadResult.opened) return;
+    // Before the queue: restoring it reapplies the live shuffle.
+    _queuePlaylistId.add(previousPlaylistId);
+    _useModes(previousModes);
     _restoreQueue(snapshot);
     _publishQueue();
     if (result == _LoadResult.openFailed) await _showUnopened(null, null);
@@ -2353,10 +2399,13 @@ class PlaybackService
   /// Shuffle on mixes every song not played yet (also those above the
   /// current one); shuffle off continues in playlist order after the
   /// current song. The current song keeps playing either way.
+  ///
+  /// It is saved to the queue's playlist when each playlist remembers its
+  /// own (see [modesPerPlaylist]), else as the shared value.
   void setShuffleEnabled(bool enabled) {
     if (_shuffleEnabled.value != enabled) {
       _shuffleEnabled.add(enabled);
-      _remember((store) => store.saveShuffle(enabled));
+      _rememberModes(shuffle: enabled);
     }
     unawaited(
       _transition(() async {
@@ -2369,13 +2418,134 @@ class PlaybackService
   @override
   void toggleShuffle() => setShuffleEnabled(!_shuffleEnabled.value);
 
+  /// Saved like [setShuffleEnabled].
   void setAutoplayEnabled(bool enabled) {
     if (_autoplayEnabled.value == enabled) return;
     _autoplayEnabled.add(enabled);
-    _remember((store) => store.saveAutoplay(enabled));
+    _rememberModes(autoplay: enabled);
   }
 
   void toggleAutoplay() => setAutoplayEnabled(!_autoplayEnabled.value);
+
+  /// Shuffle for playlist [playlistId] from its page: the player's own
+  /// switch when that playlist's queue plays or the setting is "Same for
+  /// all playlists"; otherwise only the playlist's remembered value changes.
+  Future<void> setPlaylistShuffle(int playlistId, bool enabled) async {
+    if (!_modesPerPlaylist.value || _queuePlaylistId.value == playlistId) {
+      setShuffleEnabled(enabled);
+      return;
+    }
+    await _db.updatePlaylistFields(
+      playlistId,
+      PlaylistsCompanion(shuffle: Value(enabled)),
+    );
+  }
+
+  /// Autoplay for playlist [playlistId] from its page; see
+  /// [setPlaylistShuffle].
+  Future<void> setPlaylistAutoplay(int playlistId, bool enabled) async {
+    if (!_modesPerPlaylist.value || _queuePlaylistId.value == playlistId) {
+      setAutoplayEnabled(enabled);
+      return;
+    }
+    await _db.updatePlaylistFields(
+      playlistId,
+      PlaylistsCompanion(autoplay: Value(enabled)),
+    );
+  }
+
+  /// Settings > "Shuffle and autoplay": true = Remember per playlist,
+  /// false = Same for all playlists. Saved, and the playing queue switches
+  /// to the values it now uses.
+  Future<void> setModesPerPlaylist(bool enabled) async {
+    if (_modesPerPlaylist.value == enabled) return;
+    _modesPerPlaylist.add(enabled);
+    _remember((store) => store.saveModesPerPlaylist(enabled));
+    await _transition(_useQueueModes);
+  }
+
+  /// The playlist all files of [groups] come from, or null when they mix
+  /// playlists.
+  static int? _playlistOf(List<PlaybackAlbum> groups) {
+    final ids = {for (final g in groups) g.items.first.track.playlistId};
+    return ids.length == 1 ? ids.single : null;
+  }
+
+  PlaybackModes get _liveModes => PlaybackModes(
+    shuffle: _shuffleEnabled.value,
+    autoplay: _autoplayEnabled.value,
+  );
+
+  /// The modes playlist [playlistId] plays with (null: a queue that mixes
+  /// playlists, which uses the shared ones).
+  Future<PlaybackModes> _modesFor(int? playlistId) async {
+    if (!_modesPerPlaylist.value || playlistId == null) {
+      return _sharedModes.value;
+    }
+    Playlist? playlist;
+    try {
+      playlist = await _db.getPlaylistOrNull(playlistId);
+    } catch (_) {}
+    return playlistModes(playlist, _sharedModes.value, perPlaylist: true);
+  }
+
+  /// The modes a queue from [queuePlaylistId] starts with. Starting the
+  /// same playlist again keeps the live ones: a switch's database write may
+  /// still be on its way.
+  Future<PlaybackModes> _startModes(int? queuePlaylistId) async =>
+      _modesPerPlaylist.value &&
+              queuePlaylistId != null &&
+              queuePlaylistId == _queuePlaylistId.value
+          ? _liveModes
+          : await _modesFor(queuePlaylistId);
+
+  /// Makes [modes] the player's own without saving them or reordering the
+  /// queue.
+  void _useModes(PlaybackModes modes) {
+    if (_shuffleEnabled.value != modes.shuffle) {
+      _shuffleEnabled.add(modes.shuffle);
+    }
+    if (_autoplayEnabled.value != modes.autoplay) {
+      _autoplayEnabled.add(modes.autoplay);
+    }
+  }
+
+  /// Saves a switch the owner flipped: to the queue's playlist when each
+  /// playlist remembers its own, else as the shared value.
+  void _rememberModes({bool? shuffle, bool? autoplay}) {
+    final playlistId = _modesPerPlaylist.value ? _queuePlaylistId.value : null;
+    if (playlistId != null) {
+      // The database is where playlists keep theirs, with or without a
+      // settings store.
+      unawaited(
+        _db
+            .updatePlaylistFields(
+              playlistId,
+              PlaylistsCompanion(
+                shuffle:
+                    shuffle == null ? const Value.absent() : Value(shuffle),
+                autoplay:
+                    autoplay == null ? const Value.absent() : Value(autoplay),
+              ),
+            )
+            .catchError((Object _) {}),
+      );
+      return;
+    }
+    _sharedModes.add(
+      _sharedModes.value.copyWith(shuffle: shuffle, autoplay: autoplay),
+    );
+    if (shuffle != null) _remember((store) => store.saveShuffle(shuffle));
+    if (autoplay != null) _remember((store) => store.saveAutoplay(autoplay));
+  }
+
+  /// Re-applies the modes the current queue should use (after the setting
+  /// or the shared values changed); a shuffle change reorders what's left.
+  Future<void> _useQueueModes() async {
+    _useModes(await _modesFor(_queuePlaylistId.value));
+    _albumQueue.setShuffle(shuffleEnabled);
+    _publishQueue();
+  }
 
   /// Pause when the current song (or chapter) ends.
   void setStopAfterCurrent(bool enabled) {
@@ -2442,18 +2612,23 @@ class PlaybackService
   /// Applies the remembered shuffle, autoplay, audio-only and plane mode
   /// choices to the running player, after a settings restore stored new
   /// ones. Options that already match are left alone.
+  ///
+  /// The restored shuffle and autoplay are the shared ones: they are not
+  /// written into the playing playlist, which keeps its own.
   Future<void> applyRememberedOptions() async {
     final store = _settingsStore;
     if (store == null) return;
     final preferences = await store.load();
-    if (preferences.shuffle case final shuffle?
-        when shuffle != _shuffleEnabled.value) {
-      setShuffleEnabled(shuffle);
+    _sharedModes.add(
+      _sharedModes.value.copyWith(
+        shuffle: preferences.shuffle,
+        autoplay: preferences.autoplay,
+      ),
+    );
+    if (preferences.modesPerPlaylist case final perPlaylist?) {
+      _modesPerPlaylist.add(perPlaylist);
     }
-    if (preferences.autoplay case final autoplay?
-        when autoplay != _autoplayEnabled.value) {
-      setAutoplayEnabled(autoplay);
-    }
+    await _transition(_useQueueModes);
     // Audio-only switched on for a while (no screen) is not the owner's
     // choice.
     final audioOnlyChoice = _audioOnlyMode.value && !_temporaryAudioOnly;
@@ -2653,13 +2828,25 @@ class PlaybackService
     if (_detectedVideo.value != null) _detectedVideo.add(null);
     _lastSavedSession = null;
     _remember((store) => store.saveSession(null));
+    _queuePlaylistId.add(null);
+    _useModes(_sharedModes.value);
   }
 
   /// Call before playlist [playlistId] is deleted: its songs leave the
   /// queue and "Up next", and when one of them is the current song,
   /// playback stops (its file may be deleted with it).
-  Future<void> playlistRemoved(int playlistId) =>
-      _removeTracksWhere((track) => track.playlistId == playlistId);
+  Future<void> playlistRemoved(int playlistId) async {
+    await _removeTracksWhere((track) => track.playlistId == playlistId);
+    // Up next may still play songs of other playlists; they then use (and
+    // save) the shared values.
+    await _transition(() async {
+      if (_queuePlaylistId.value != playlistId) return;
+      _queuePlaylistId.add(null);
+      // Like stop: with no playlist the player shows (and saves) the shared
+      // values.
+      await _useQueueModes();
+    });
+  }
 
   /// Call before the tracks [trackIds] are deleted: they leave the queue
   /// and "Up next", and when one of them is the current song, playback
@@ -2725,14 +2912,15 @@ class PlaybackService
     } catch (_) {
       return;
     }
-    final shuffle = preferences.shuffle;
-    if (shuffle != null && shuffle != _shuffleEnabled.value) {
-      _shuffleEnabled.add(shuffle);
-    }
-    final autoplay = preferences.autoplay;
-    if (autoplay != null && autoplay != _autoplayEnabled.value) {
-      _autoplayEnabled.add(autoplay);
-    }
+    _modesPerPlaylist.add(preferences.modesPerPlaylist ?? true);
+    _sharedModes.add(
+      PlaybackModes(
+        shuffle: preferences.shuffle ?? false,
+        autoplay: preferences.autoplay ?? true,
+      ),
+    );
+    // The session restored below applies its playlist's own.
+    if (currentItem == null) _useModes(_sharedModes.value);
     final audioOnly = preferences.audioOnly ?? false;
     if (audioOnly) {
       unawaited(setAudioOnlyMode(true).catchError((Object _) {}));
@@ -2778,6 +2966,11 @@ class PlaybackService
       whole: session.whole,
     );
     if (!groups.any((g) => g.trackId == track.id)) return;
+    // The queue is rebuilt from the song's playlist, so its modes apply
+    // (even when the queue it came from mixed playlists).
+    final modes = await _modesFor(session.playlistId);
+    _queuePlaylistId.add(session.playlistId);
+    _useModes(modes);
     final item = _albumQueue.start(
       groups,
       trackId: track.id,
@@ -2786,6 +2979,8 @@ class PlaybackService
     );
     if (item == null || item.track.id != track.id) {
       _albumQueue.clear();
+      _queuePlaylistId.add(null);
+      _useModes(_sharedModes.value);
       return;
     }
     var at = Duration(milliseconds: session.positionMs);
@@ -2839,6 +3034,9 @@ class PlaybackService
       _queueIndex.close(),
       _shuffleEnabled.close(),
       _autoplayEnabled.close(),
+      _sharedModes.close(),
+      _modesPerPlaylist.close(),
+      _queuePlaylistId.close(),
       _audioOnlyMode.close(),
       _audioSettings.close(),
       _stopAfterCurrent.close(),

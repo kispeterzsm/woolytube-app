@@ -31,6 +31,7 @@ void main() {
         chaptersJson: chapters,
       );
       // Make it look like a version 20 database.
+      await removePlaylistModesSchema(fresh);
       await removeLabelSchema(fresh);
       await fresh.customStatement('PRAGMA user_version = 20');
       await fresh.close();
@@ -97,6 +98,59 @@ void main() {
     });
   });
 
+  group('playlist shuffle and autoplay', () {
+    test('an existing database gets the columns, unset, on upgrade', () async {
+      final dir = await Directory.systemTemp.createTemp('woolytube-db21-');
+      addTearDown(() => dir.delete(recursive: true));
+      final file = File('${dir.path}/library.sqlite');
+      final fresh = AppDatabase.forTesting(NativeDatabase(file));
+      final playlist = await insertTestPlaylist(
+        fresh,
+        name: 'Mix',
+        shuffleChapters: true,
+      );
+      // Make it look like a version 21 database.
+      await removePlaylistModesSchema(fresh);
+      final trigger = (await fresh
+              .customSelect(
+                'SELECT sql FROM sqlite_master '
+                "WHERE name = 'trg_rev_playlists_update'",
+              )
+              .getSingle())
+          .read<String>('sql');
+      expect(trigger, isNot(contains('"autoplay"')));
+      expect(trigger, contains('"shuffle_chapters"'));
+      await fresh.customStatement('PRAGMA user_version = 21');
+      await fresh.close();
+
+      final upgraded = AppDatabase.forTesting(NativeDatabase(file));
+      addTearDown(upgraded.close);
+      final mix = await upgraded.getPlaylist(playlist.id);
+      // Unset: the playlist uses the shared values, as before the upgrade.
+      expect(mix.shuffle, isNull);
+      expect(mix.autoplay, isNull);
+      expect(mix.name, 'Mix');
+      expect(mix.shuffleChapters, isTrue);
+
+      // The metadata file follows a change of either column.
+      var revision = await upgraded.playlistRevision(playlist.id);
+      await upgraded.updatePlaylistFields(
+        playlist.id,
+        const PlaylistsCompanion(shuffle: Value(true)),
+      );
+      expect(await upgraded.playlistRevision(playlist.id), revision + 1);
+      revision++;
+      await upgraded.updatePlaylistFields(
+        playlist.id,
+        const PlaylistsCompanion(autoplay: Value(false)),
+      );
+      expect(await upgraded.playlistRevision(playlist.id), revision + 1);
+      final saved = await upgraded.getPlaylist(playlist.id);
+      expect(saved.shuffle, isTrue);
+      expect(saved.autoplay, isFalse);
+    });
+  });
+
   group('playlist shuffle chapters', () {
     test('an existing database gets the column, off, on upgrade', () async {
       final dir = await Directory.systemTemp.createTemp('woolytube-db19-');
@@ -118,6 +172,7 @@ void main() {
       );
       // Make it look like a version 19 database: no shuffle_chapters, and
       // the playlist trigger made without it.
+      await removePlaylistModesSchema(fresh);
       final trigger = (await fresh
               .customSelect(
                 'SELECT sql FROM sqlite_master '
@@ -173,6 +228,7 @@ void main() {
       // Make it look like a version 18 database: no subtitle columns (nor
       // version 20's shuffle_chapters), and the playlist trigger made
       // without them.
+      await removePlaylistModesSchema(fresh);
       final trigger = (await fresh
               .customSelect(
                 'SELECT sql FROM sqlite_master '
@@ -268,6 +324,7 @@ void main() {
         filePath: '/music/a.m4a',
       );
       // Make it look like a version 17 (release 1.5.2) database.
+      await removePlaylistModesSchema(fresh);
       await fresh.customStatement('DROP TABLE loudness_measurements');
       // Versions 19 and 20 added playlist columns (and remade the trigger).
       await fresh.customStatement('DROP TRIGGER trg_rev_playlists_update');

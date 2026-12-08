@@ -308,6 +308,34 @@ class $PlaylistsTable extends Playlists
     ),
     defaultValue: const Constant(false),
   );
+  static const VerificationMeta _shuffleMeta = const VerificationMeta(
+    'shuffle',
+  );
+  @override
+  late final GeneratedColumn<bool> shuffle = GeneratedColumn<bool>(
+    'shuffle',
+    aliasedName,
+    true,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("shuffle" IN (0, 1))',
+    ),
+  );
+  static const VerificationMeta _autoplayMeta = const VerificationMeta(
+    'autoplay',
+  );
+  @override
+  late final GeneratedColumn<bool> autoplay = GeneratedColumn<bool>(
+    'autoplay',
+    aliasedName,
+    true,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("autoplay" IN (0, 1))',
+    ),
+  );
   @override
   List<GeneratedColumn> get $columns => [
     playChapters,
@@ -334,6 +362,8 @@ class $PlaylistsTable extends Playlists
     downloadSubtitles,
     subtitleLanguages,
     shuffleChapters,
+    shuffle,
+    autoplay,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -541,6 +571,18 @@ class $PlaylistsTable extends Playlists
         ),
       );
     }
+    if (data.containsKey('shuffle')) {
+      context.handle(
+        _shuffleMeta,
+        shuffle.isAcceptableOrUnknown(data['shuffle']!, _shuffleMeta),
+      );
+    }
+    if (data.containsKey('autoplay')) {
+      context.handle(
+        _autoplayMeta,
+        autoplay.isAcceptableOrUnknown(data['autoplay']!, _autoplayMeta),
+      );
+    }
     return context;
   }
 
@@ -662,6 +704,14 @@ class $PlaylistsTable extends Playlists
             DriftSqlType.bool,
             data['${effectivePrefix}shuffle_chapters'],
           )!,
+      shuffle: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}shuffle'],
+      ),
+      autoplay: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}autoplay'],
+      ),
     );
   }
 
@@ -723,6 +773,14 @@ class Playlist extends DataClass implements Insertable<Playlist> {
   /// When shuffle is on, play each file's chapters in random order. A file
   /// can choose for itself (`ChapterData.shuffleChapters`).
   final bool shuffleChapters;
+
+  /// Shuffle for a queue started from this playlist, when each playlist
+  /// remembers its own (Settings > "Shuffle and autoplay"); null = the
+  /// shared value. Not the same as [shuffleChapters]. Schema 22.
+  final bool? shuffle;
+
+  /// Autoplay likewise; null = the shared value. Schema 22.
+  final bool? autoplay;
   const Playlist({
     this.playChapters,
     required this.id,
@@ -748,6 +806,8 @@ class Playlist extends DataClass implements Insertable<Playlist> {
     required this.downloadSubtitles,
     this.subtitleLanguages,
     required this.shuffleChapters,
+    this.shuffle,
+    this.autoplay,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -794,6 +854,12 @@ class Playlist extends DataClass implements Insertable<Playlist> {
       map['subtitle_languages'] = Variable<String>(subtitleLanguages);
     }
     map['shuffle_chapters'] = Variable<bool>(shuffleChapters);
+    if (!nullToAbsent || shuffle != null) {
+      map['shuffle'] = Variable<bool>(shuffle);
+    }
+    if (!nullToAbsent || autoplay != null) {
+      map['autoplay'] = Variable<bool>(autoplay);
+    }
     return map;
   }
 
@@ -847,6 +913,14 @@ class Playlist extends DataClass implements Insertable<Playlist> {
               ? const Value.absent()
               : Value(subtitleLanguages),
       shuffleChapters: Value(shuffleChapters),
+      shuffle:
+          shuffle == null && nullToAbsent
+              ? const Value.absent()
+              : Value(shuffle),
+      autoplay:
+          autoplay == null && nullToAbsent
+              ? const Value.absent()
+              : Value(autoplay),
     );
   }
 
@@ -892,6 +966,8 @@ class Playlist extends DataClass implements Insertable<Playlist> {
         json['subtitleLanguages'],
       ),
       shuffleChapters: serializer.fromJson<bool>(json['shuffleChapters']),
+      shuffle: serializer.fromJson<bool?>(json['shuffle']),
+      autoplay: serializer.fromJson<bool?>(json['autoplay']),
     );
   }
   @override
@@ -926,6 +1002,8 @@ class Playlist extends DataClass implements Insertable<Playlist> {
       'downloadSubtitles': serializer.toJson<bool>(downloadSubtitles),
       'subtitleLanguages': serializer.toJson<String?>(subtitleLanguages),
       'shuffleChapters': serializer.toJson<bool>(shuffleChapters),
+      'shuffle': serializer.toJson<bool?>(shuffle),
+      'autoplay': serializer.toJson<bool?>(autoplay),
     };
   }
 
@@ -954,6 +1032,8 @@ class Playlist extends DataClass implements Insertable<Playlist> {
     bool? downloadSubtitles,
     Value<String?> subtitleLanguages = const Value.absent(),
     bool? shuffleChapters,
+    Value<bool?> shuffle = const Value.absent(),
+    Value<bool?> autoplay = const Value.absent(),
   }) => Playlist(
     playChapters: playChapters.present ? playChapters.value : this.playChapters,
     id: id ?? this.id,
@@ -988,6 +1068,8 @@ class Playlist extends DataClass implements Insertable<Playlist> {
             ? subtitleLanguages.value
             : this.subtitleLanguages,
     shuffleChapters: shuffleChapters ?? this.shuffleChapters,
+    shuffle: shuffle.present ? shuffle.value : this.shuffle,
+    autoplay: autoplay.present ? autoplay.value : this.autoplay,
   );
   Playlist copyWithCompanion(PlaylistsCompanion data) {
     return Playlist(
@@ -1059,6 +1141,8 @@ class Playlist extends DataClass implements Insertable<Playlist> {
           data.shuffleChapters.present
               ? data.shuffleChapters.value
               : this.shuffleChapters,
+      shuffle: data.shuffle.present ? data.shuffle.value : this.shuffle,
+      autoplay: data.autoplay.present ? data.autoplay.value : this.autoplay,
     );
   }
 
@@ -1088,7 +1172,9 @@ class Playlist extends DataClass implements Insertable<Playlist> {
           ..write('lyricsMode: $lyricsMode, ')
           ..write('downloadSubtitles: $downloadSubtitles, ')
           ..write('subtitleLanguages: $subtitleLanguages, ')
-          ..write('shuffleChapters: $shuffleChapters')
+          ..write('shuffleChapters: $shuffleChapters, ')
+          ..write('shuffle: $shuffle, ')
+          ..write('autoplay: $autoplay')
           ..write(')'))
         .toString();
   }
@@ -1119,6 +1205,8 @@ class Playlist extends DataClass implements Insertable<Playlist> {
     downloadSubtitles,
     subtitleLanguages,
     shuffleChapters,
+    shuffle,
+    autoplay,
   ]);
   @override
   bool operator ==(Object other) =>
@@ -1148,7 +1236,9 @@ class Playlist extends DataClass implements Insertable<Playlist> {
           other.lyricsMode == this.lyricsMode &&
           other.downloadSubtitles == this.downloadSubtitles &&
           other.subtitleLanguages == this.subtitleLanguages &&
-          other.shuffleChapters == this.shuffleChapters);
+          other.shuffleChapters == this.shuffleChapters &&
+          other.shuffle == this.shuffle &&
+          other.autoplay == this.autoplay);
 }
 
 class PlaylistsCompanion extends UpdateCompanion<Playlist> {
@@ -1176,6 +1266,8 @@ class PlaylistsCompanion extends UpdateCompanion<Playlist> {
   final Value<bool> downloadSubtitles;
   final Value<String?> subtitleLanguages;
   final Value<bool> shuffleChapters;
+  final Value<bool?> shuffle;
+  final Value<bool?> autoplay;
   const PlaylistsCompanion({
     this.playChapters = const Value.absent(),
     this.id = const Value.absent(),
@@ -1201,6 +1293,8 @@ class PlaylistsCompanion extends UpdateCompanion<Playlist> {
     this.downloadSubtitles = const Value.absent(),
     this.subtitleLanguages = const Value.absent(),
     this.shuffleChapters = const Value.absent(),
+    this.shuffle = const Value.absent(),
+    this.autoplay = const Value.absent(),
   });
   PlaylistsCompanion.insert({
     this.playChapters = const Value.absent(),
@@ -1227,6 +1321,8 @@ class PlaylistsCompanion extends UpdateCompanion<Playlist> {
     this.downloadSubtitles = const Value.absent(),
     this.subtitleLanguages = const Value.absent(),
     this.shuffleChapters = const Value.absent(),
+    this.shuffle = const Value.absent(),
+    this.autoplay = const Value.absent(),
   }) : url = Value(url),
        name = Value(name),
        createdAt = Value(createdAt),
@@ -1256,6 +1352,8 @@ class PlaylistsCompanion extends UpdateCompanion<Playlist> {
     Expression<bool>? downloadSubtitles,
     Expression<String>? subtitleLanguages,
     Expression<bool>? shuffleChapters,
+    Expression<bool>? shuffle,
+    Expression<bool>? autoplay,
   }) {
     return RawValuesInsertable({
       if (playChapters != null) 'play_chapters': playChapters,
@@ -1286,6 +1384,8 @@ class PlaylistsCompanion extends UpdateCompanion<Playlist> {
       if (downloadSubtitles != null) 'download_subtitles': downloadSubtitles,
       if (subtitleLanguages != null) 'subtitle_languages': subtitleLanguages,
       if (shuffleChapters != null) 'shuffle_chapters': shuffleChapters,
+      if (shuffle != null) 'shuffle': shuffle,
+      if (autoplay != null) 'autoplay': autoplay,
     });
   }
 
@@ -1314,6 +1414,8 @@ class PlaylistsCompanion extends UpdateCompanion<Playlist> {
     Value<bool>? downloadSubtitles,
     Value<String?>? subtitleLanguages,
     Value<bool>? shuffleChapters,
+    Value<bool?>? shuffle,
+    Value<bool?>? autoplay,
   }) {
     return PlaylistsCompanion(
       playChapters: playChapters ?? this.playChapters,
@@ -1342,6 +1444,8 @@ class PlaylistsCompanion extends UpdateCompanion<Playlist> {
       downloadSubtitles: downloadSubtitles ?? this.downloadSubtitles,
       subtitleLanguages: subtitleLanguages ?? this.subtitleLanguages,
       shuffleChapters: shuffleChapters ?? this.shuffleChapters,
+      shuffle: shuffle ?? this.shuffle,
+      autoplay: autoplay ?? this.autoplay,
     );
   }
 
@@ -1424,6 +1528,12 @@ class PlaylistsCompanion extends UpdateCompanion<Playlist> {
     if (shuffleChapters.present) {
       map['shuffle_chapters'] = Variable<bool>(shuffleChapters.value);
     }
+    if (shuffle.present) {
+      map['shuffle'] = Variable<bool>(shuffle.value);
+    }
+    if (autoplay.present) {
+      map['autoplay'] = Variable<bool>(autoplay.value);
+    }
     return map;
   }
 
@@ -1453,7 +1563,9 @@ class PlaylistsCompanion extends UpdateCompanion<Playlist> {
           ..write('lyricsMode: $lyricsMode, ')
           ..write('downloadSubtitles: $downloadSubtitles, ')
           ..write('subtitleLanguages: $subtitleLanguages, ')
-          ..write('shuffleChapters: $shuffleChapters')
+          ..write('shuffleChapters: $shuffleChapters, ')
+          ..write('shuffle: $shuffle, ')
+          ..write('autoplay: $autoplay')
           ..write(')'))
         .toString();
   }
@@ -6111,6 +6223,8 @@ typedef $$PlaylistsTableCreateCompanionBuilder =
       Value<bool> downloadSubtitles,
       Value<String?> subtitleLanguages,
       Value<bool> shuffleChapters,
+      Value<bool?> shuffle,
+      Value<bool?> autoplay,
     });
 typedef $$PlaylistsTableUpdateCompanionBuilder =
     PlaylistsCompanion Function({
@@ -6138,6 +6252,8 @@ typedef $$PlaylistsTableUpdateCompanionBuilder =
       Value<bool> downloadSubtitles,
       Value<String?> subtitleLanguages,
       Value<bool> shuffleChapters,
+      Value<bool?> shuffle,
+      Value<bool?> autoplay,
     });
 
 final class $$PlaylistsTableReferences
@@ -6290,6 +6406,16 @@ class $$PlaylistsTableFilterComposer
 
   ColumnFilters<bool> get shuffleChapters => $composableBuilder(
     column: $table.shuffleChapters,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get shuffle => $composableBuilder(
+    column: $table.shuffle,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get autoplay => $composableBuilder(
+    column: $table.autoplay,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -6447,6 +6573,16 @@ class $$PlaylistsTableOrderingComposer
     column: $table.shuffleChapters,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<bool> get shuffle => $composableBuilder(
+    column: $table.shuffle,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get autoplay => $composableBuilder(
+    column: $table.autoplay,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$PlaylistsTableAnnotationComposer
@@ -6566,6 +6702,12 @@ class $$PlaylistsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<bool> get shuffle =>
+      $composableBuilder(column: $table.shuffle, builder: (column) => column);
+
+  GeneratedColumn<bool> get autoplay =>
+      $composableBuilder(column: $table.autoplay, builder: (column) => column);
+
   Expression<T> tracksRefs<T extends Object>(
     Expression<T> Function($$TracksTableAnnotationComposer a) f,
   ) {
@@ -6645,6 +6787,8 @@ class $$PlaylistsTableTableManager
                 Value<bool> downloadSubtitles = const Value.absent(),
                 Value<String?> subtitleLanguages = const Value.absent(),
                 Value<bool> shuffleChapters = const Value.absent(),
+                Value<bool?> shuffle = const Value.absent(),
+                Value<bool?> autoplay = const Value.absent(),
               }) => PlaylistsCompanion(
                 playChapters: playChapters,
                 id: id,
@@ -6670,6 +6814,8 @@ class $$PlaylistsTableTableManager
                 downloadSubtitles: downloadSubtitles,
                 subtitleLanguages: subtitleLanguages,
                 shuffleChapters: shuffleChapters,
+                shuffle: shuffle,
+                autoplay: autoplay,
               ),
           createCompanionCallback:
               ({
@@ -6698,6 +6844,8 @@ class $$PlaylistsTableTableManager
                 Value<bool> downloadSubtitles = const Value.absent(),
                 Value<String?> subtitleLanguages = const Value.absent(),
                 Value<bool> shuffleChapters = const Value.absent(),
+                Value<bool?> shuffle = const Value.absent(),
+                Value<bool?> autoplay = const Value.absent(),
               }) => PlaylistsCompanion.insert(
                 playChapters: playChapters,
                 id: id,
@@ -6723,6 +6871,8 @@ class $$PlaylistsTableTableManager
                 downloadSubtitles: downloadSubtitles,
                 subtitleLanguages: subtitleLanguages,
                 shuffleChapters: shuffleChapters,
+                shuffle: shuffle,
+                autoplay: autoplay,
               ),
           withReferenceMapper:
               (p0) =>

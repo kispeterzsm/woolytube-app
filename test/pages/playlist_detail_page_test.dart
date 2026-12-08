@@ -20,6 +20,7 @@ import 'package:woolytube/services/library_gate.dart';
 import 'package:woolytube/services/lyrics/lyrics_models.dart';
 import 'package:woolytube/services/lyrics/lyrics_search.dart';
 import 'package:woolytube/services/metadata_service.dart';
+import 'package:woolytube/services/playback_modes.dart';
 import 'package:woolytube/services/playback_service.dart';
 import 'package:woolytube/services/playlist_service.dart';
 import 'package:woolytube/widgets/playlist_card.dart';
@@ -105,6 +106,7 @@ void main() {
     DownloadProgress progress = DownloadProgress.idle,
     Stream<DownloadProgress>? progressStream,
     bool livePlaylist = false,
+    int? queuePlaylistId,
   }) => [
     ...serviceOverrides(progress: progress, progressStream: progressStream),
     tracksProvider(
@@ -117,6 +119,13 @@ void main() {
     isPlayingProvider.overrideWith((ref) => isPlaying.stream),
     shuffleEnabledProvider.overrideWith((ref) => Stream.value(false)),
     autoplayEnabledProvider.overrideWith((ref) => Stream.value(true)),
+    modesPerPlaylistProvider.overrideWith((ref) => Stream.value(true)),
+    sharedPlaybackModesProvider.overrideWith(
+      (ref) => Stream.value(const PlaybackModes()),
+    ),
+    queuePlaylistIdProvider.overrideWith(
+      (ref) => Stream.value(queuePlaylistId),
+    ),
     audioOnlyModeProvider.overrideWith((ref) => Stream.value(false)),
   ];
 
@@ -1784,12 +1793,81 @@ void main() {
 
     await tester.tap(find.byKey(shuffle));
     await tester.pump();
-    expect(playback.shuffleToggles, 1);
+    // The page's own playlist, not the player's switch.
+    expect(playback.playlistShuffles, [(playlist.id, true)]);
+    expect(playback.shuffleToggles, 0);
     expect(find.textContaining('Shuffle on'), findsOneWidget);
+    await tester.tap(find.byKey(autoplay));
+    await tester.pump();
+    expect(playback.playlistAutoplays, [(playlist.id, false)]);
 
     await tester.tap(find.byKey(const ValueKey('playlist-detail-play')));
     await tester.pump();
     expect(playback.playAllCalls, 1);
+  });
+
+  testWidgets('a Shuffle or Autoplay switch that cannot be saved says so', (
+    tester,
+  ) async {
+    final tracks = [
+      await insertTestTrack(
+        db,
+        playlistId: playlist.id,
+        status: 'complete',
+        filePath: '/tmp/a.m4a',
+      ),
+    ];
+    await pumpPage(tester, tracks: tracks);
+    playback.modeSaveError = StateError('disk full');
+
+    await tester.tap(find.byKey(const ValueKey('playlist-mode-shuffle')));
+    await tester.pump();
+    await tester.pump();
+    expect(playback.playlistShuffles, [(playlist.id, true)]);
+    expect(find.text('Could not save: disk full'), findsOneWidget);
+    expect(find.textContaining('Shuffle on'), findsNothing);
+    // The switch stays as it was.
+    expect(find.byTooltip('Shuffle is off'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('playlist-mode-autoplay')));
+    await tester.pumpAndSettle();
+    expect(playback.playlistAutoplays, [(playlist.id, false)]);
+    expect(find.text('Could not save: disk full'), findsOneWidget);
+    expect(find.textContaining('Autoplay off'), findsNothing);
+    expect(
+      find.byTooltip('Autoplay is on: the next track starts by itself'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('the Shuffle switch shows the playlist\'s own while another '
+      'playlist plays', (tester) async {
+    await db.updatePlaylistFields(
+      playlist.id,
+      const PlaylistsCompanion(shuffle: Value(true)),
+    );
+    playlist = await db.getPlaylist(playlist.id);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: overrides(
+          const [],
+          livePlaylist: true,
+          queuePlaylistId: playlist.id + 100,
+        ),
+        child: MaterialApp(home: PlaylistDetailPage(playlistId: playlist.id)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    // The player's own switch (overridden as off) is not what shows.
+    expect(find.byTooltip('Shuffle is on'), findsOneWidget);
+    expect(
+      find.byTooltip('Autoplay is on: the next track starts by itself'),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('playlist-mode-shuffle')));
+    await tester.pump();
+    expect(playback.playlistShuffles, [(playlist.id, false)]);
   });
 
   testWidgets('the menu jumps from one failed track to the next', (
@@ -3378,6 +3456,24 @@ class _Playback implements PlaybackService {
 
   @override
   void toggleShuffle() => shuffleToggles++;
+
+  final playlistShuffles = <(int, bool)>[];
+  final playlistAutoplays = <(int, bool)>[];
+
+  /// Thrown by [setPlaylistShuffle] and [setPlaylistAutoplay] when set.
+  Object? modeSaveError;
+
+  @override
+  Future<void> setPlaylistShuffle(int playlistId, bool enabled) async {
+    playlistShuffles.add((playlistId, enabled));
+    if (modeSaveError case final error?) throw error;
+  }
+
+  @override
+  Future<void> setPlaylistAutoplay(int playlistId, bool enabled) async {
+    playlistAutoplays.add((playlistId, enabled));
+    if (modeSaveError case final error?) throw error;
+  }
 
   @override
   Future<void> playAll(List<Track> tracks, {Playlist? playlist}) async =>

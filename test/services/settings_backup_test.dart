@@ -107,6 +107,7 @@ void main() {
     await player.savePlaneMode(true);
     await player.saveShuffle(true);
     await player.saveAutoplay(false);
+    await player.saveModesPerPlaylist(false);
     await player.saveAudioOnly(true);
     await AddPlaylistDefaults().save(
       const AddPlaylistOptions(
@@ -141,6 +142,7 @@ void main() {
     expect(player.planeMode, isTrue);
     expect(player.shuffle, isTrue);
     expect(player.autoplay, isFalse);
+    expect(player.modesPerPlaylist, isFalse);
     expect(player.audioOnly, isTrue);
     final defaults = await AddPlaylistDefaults().load();
     expect(defaults.audioOnly, isTrue);
@@ -214,6 +216,7 @@ void main() {
       SharedPreferencesPlaybackSettingsStore.planeModeKey: true,
       SharedPreferencesPlaybackSettingsStore.shuffleKey: true,
       SharedPreferencesPlaybackSettingsStore.autoplayKey: false,
+      SharedPreferencesPlaybackSettingsStore.modesPerPlaylistKey: false,
       SharedPreferencesPlaybackSettingsStore.audioOnlyKey: true,
     });
     expect(
@@ -359,8 +362,8 @@ void main() {
       addTearDown(subscription.cancel);
       await chooseEverything();
       await Future<void>.delayed(Duration.zero);
-      // Seven app settings, four player options, the add-playlist defaults.
-      expect(told, 12);
+      // Seven app settings, five player options, the add-playlist defaults.
+      expect(told, 13);
 
       told = 0;
       await storeBookkeeping();

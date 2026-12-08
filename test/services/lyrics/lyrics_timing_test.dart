@@ -847,7 +847,8 @@ void main() {
     );
     await old.customStatement('ALTER TABLE lyrics_docs DROP COLUMN shift_ms');
     await old.customStatement('ALTER TABLE lyrics_docs DROP COLUMN timing_off');
-    // Added in schemas 19 and 20, with the trigger that names them.
+    // Added in schemas 19, 20 and 22, with the trigger that names them.
+    await removePlaylistModesSchema(old);
     await old.customStatement('DROP TRIGGER trg_rev_playlists_update');
     for (final column in [
       'download_subtitles',

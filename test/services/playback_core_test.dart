@@ -34,6 +34,9 @@ class _GatedStore implements PlaybackSettingsStore {
   @override
   Future<void> savePlaneMode(bool enabled) => inner.savePlaneMode(enabled);
   @override
+  Future<void> saveModesPerPlaylist(bool enabled) =>
+      inner.saveModesPerPlaylist(enabled);
+  @override
   Future<void> saveSession(PlaybackSession? session) =>
       inner.saveSession(session);
 }

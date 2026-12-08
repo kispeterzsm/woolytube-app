@@ -731,6 +731,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         value: _pauseWhileRinging && !callAccessMissing,
         onChanged: saving ? null : _setPauseWhileRinging,
       ),
+      _PlaybackModesTile(enabled: !saving),
     ];
   }
 
@@ -1521,6 +1522,61 @@ class _PlaneModeTile extends ConsumerWidget {
       onChanged:
           enabled ? (_) => togglePlaneModeWithFeedback(context, ref) : null,
     );
+  }
+}
+
+/// Whether each playlist remembers its own shuffle and autoplay, or one
+/// pair is used for everything.
+class _PlaybackModesTile extends ConsumerWidget {
+  const _PlaybackModesTile({required this.enabled});
+
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final perPlaylist = ref.watch(modesPerPlaylistProvider).valueOrNull ?? true;
+    return ListTile(
+      key: const ValueKey('playback-modes-scope'),
+      leading: const Icon(Icons.shuffle),
+      title: const Text('Shuffle and autoplay'),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            perPlaylist
+                ? 'Remember per playlist: each playlist keeps the Shuffle '
+                    'and Autoplay you last used in it, also when you play its '
+                    'songs from search. Playing songs from several playlists '
+                    'at once, such as search results, uses one shared '
+                    'Shuffle and Autoplay.'
+                : 'Same for all playlists: one Shuffle and one Autoplay for '
+                    'everything you play.',
+          ),
+          const SizedBox(height: 8),
+          SegmentedButton<bool>(
+            showSelectedIcon: false,
+            segments: const [
+              ButtonSegment(value: true, label: Text('Per playlist')),
+              ButtonSegment(value: false, label: Text('Same for all')),
+            ],
+            selected: {perPlaylist},
+            onSelectionChanged:
+                enabled ? (value) => _set(context, ref, value.first) : null,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _set(BuildContext context, WidgetRef ref, bool value) async {
+    try {
+      await ref.read(playbackServiceProvider).setModesPerPlaylist(value);
+    } catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Could not save setting: $error')));
+    }
   }
 }
 
