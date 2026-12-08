@@ -2,14 +2,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../pages/chapters_page.dart';
+import '../player/player_shell.dart';
 import '../player/player_widgets.dart';
 import '../providers/playback_providers.dart';
 
 /// Opens the chapter list (and chapter editor) of the playing track.
 ///
-/// The player lives above the page navigator, so this pushes onto the app's
-/// root navigator: the chapters page covers the player, and back returns to
-/// the player as it was.
+/// The list opens in the page navigator, above the mini player. The player
+/// collapses while it is open and comes back when it is closed, so back
+/// returns to the player as it was.
 class ChaptersButton extends ConsumerWidget {
   final bool showLabel;
   final Color inactiveColor;
@@ -39,7 +40,8 @@ class ChaptersButton extends ConsumerWidget {
               ? null
               : () {
                 onAction?.call();
-                Navigator.of(context).push(
+                PlayerShell.pushPage(
+                  context,
                   MaterialPageRoute<void>(
                     builder: (_) => ChaptersPage(track: track),
                   ),

@@ -249,7 +249,9 @@ List<Widget> _moreTiles(
               ? null
               : () {
                 close();
-                Navigator.of(hostContext).push(
+                // Above the mini player; the panel opens again on back.
+                PlayerShell.pushPage(
+                  hostContext,
                   MaterialPageRoute<void>(
                     builder:
                         (_) => LyricsPage(

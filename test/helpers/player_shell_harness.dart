@@ -145,6 +145,9 @@ class PlayerShellHarness {
   late Track videoTrack;
   late Playlist testPlaylist;
 
+  /// The test database behind the library (served with `withLibrary`).
+  late AppDatabase db;
+
   /// What the app told Android about handling back, oldest first. While
   /// the last value is not true, Android closes the app on back.
   List<Object?> get frameworkHandlesBackCalls => [
@@ -188,7 +191,8 @@ class PlayerShellHarness {
 /// [withLibrary] also serves the test database, its playlist and
 /// [PlayerShellHarness.upNext] to the library providers, for sheets that
 /// read them (Up next, track options). Leave it off when [overrides] brings
-/// its own.
+/// its own. [overridesFor] adds overrides that need the harness, such as
+/// services built on [PlayerShellHarness.db].
 Future<PlayerShellHarness> pumpPlayerShell(
   WidgetTester tester, {
   Widget? home,
@@ -196,9 +200,10 @@ Future<PlayerShellHarness> pumpPlayerShell(
   bool video = false,
   bool withLibrary = false,
   List<Override> overrides = const [],
+  List<Override> Function(PlayerShellHarness harness)? overridesFor,
 }) async {
   final harness = PlayerShellHarness();
-  final db = openTestDatabase();
+  final db = harness.db = openTestDatabase();
   addTearDown(db.close);
   addTearDown(harness.close);
   harness.testPlaylist = await insertTestPlaylist(db, audioOnly: false);
@@ -289,6 +294,7 @@ Future<PlayerShellHarness> pumpPlayerShell(
         // No labels; a drift stream would leave a timer behind.
         labelsProvider.overrideWith((ref) => Stream.value(const <Label>[])),
         ...overrides,
+        ...?overridesFor?.call(harness),
       ],
       child: MaterialApp(
         home: PlayerShell(

@@ -313,7 +313,9 @@ class _TrackActions {
           subtitle: 'Play, edit and skip chapters',
           onTap: () {
             close();
-            Navigator.of(context).push(
+            // From the player too, the page opens above the mini player.
+            PlayerShell.pushPage(
+              context,
               MaterialPageRoute(builder: (_) => ChaptersPage(track: track)),
             );
           },
@@ -326,9 +328,10 @@ class _TrackActions {
           subtitle: lyricsMenuSubtitle(playlist?.lyricsMode),
           onTap: () {
             close();
-            Navigator.of(
+            PlayerShell.pushPage(
               context,
-            ).push(MaterialPageRoute(builder: (_) => LyricsPage(track: track)));
+              MaterialPageRoute(builder: (_) => LyricsPage(track: track)),
+            );
           },
         ),
       if (isDownloaded)

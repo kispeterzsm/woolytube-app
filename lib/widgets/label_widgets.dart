@@ -418,6 +418,8 @@ class _LabelPickerSheetState extends ConsumerState<LabelPickerSheet> {
   }
 
   void _manage() {
+    // Stays on the root navigator, above this sheet: back returns to the
+    // sheet, which already covers the player.
     Navigator.of(
       context,
     ).push(MaterialPageRoute<void>(builder: (_) => const LabelsPage()));

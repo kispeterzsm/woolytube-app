@@ -27,15 +27,48 @@ import 'video_view.dart';
 ///   this shell's Scaffold, above the player.
 /// * Android back closes popups first, then collapses the player, then pops
 ///   pages.
+/// * Pages always open in the page navigator, above the mini player: pages
+///   opened by the player go through [PlayerShell.pushPage]. Only the
+///   chapter and skip segment editors (their own transport and preview
+///   player) cover the player.
 class PlayerShell extends ConsumerStatefulWidget {
   final Widget home;
   final GlobalKey<NavigatorState>? pagesNavigatorKey;
 
   const PlayerShell({super.key, required this.home, this.pagesNavigatorKey});
 
-  /// The shell above [context], if any.
-  static PlayerShellState? maybeOf(BuildContext context) =>
-      context.getInheritedWidgetOfExactType<_PlayerShellScope>()?.state;
+  /// The shell above [context], if any. The shell's own context counts too,
+  /// as a navigator's own context does for [Navigator.of]: hosts such as the
+  /// player's sheets hand out the shell's context, which is above the scope.
+  static PlayerShellState? maybeOf(BuildContext context) {
+    if (context is StatefulElement && context.state is PlayerShellState) {
+      return context.state as PlayerShellState;
+    }
+    return context.getInheritedWidgetOfExactType<_PlayerShellScope>()?.state;
+  }
+
+  /// Opens [route] as a page in the shell's page navigator, so the mini
+  /// player stays visible and usable below it.
+  ///
+  /// From a page this is a plain push. From the player (or a sheet it opened
+  /// with the shell's context) the player first collapses to the mini bar,
+  /// and opens again when the page is closed, so back returns to the player
+  /// as it was. Without a shell (page tests) it pushes on the nearest
+  /// navigator.
+  ///
+  /// Never pass a context that an open sheet still covers: close the sheet
+  /// first. A sheet's own context is on the root navigator, outside the
+  /// shell, so the page would open there, over the player.
+  static Future<T?> pushPage<T extends Object?>(
+    BuildContext context,
+    Route<T> route,
+  ) {
+    final shell = maybeOf(context);
+    final pages = shell != null && shell.mounted ? shell.pagesNavigator : null;
+    if (pages == null) return Navigator.of(context).push(route);
+    if (identical(Navigator.maybeOf(context), pages)) return pages.push(route);
+    return shell!._pushFromPlayer(route);
+  }
 
   @override
   ConsumerState<PlayerShell> createState() => PlayerShellState();
@@ -247,6 +280,32 @@ class PlayerShellState extends ConsumerState<PlayerShell>
 
   // Internals ----------------------------------------------------------------
 
+  /// [PlayerShell.pushPage] from the player: collapses it (which also leaves
+  /// full-screen video and restores the system UI and orientation), opens
+  /// the page above the mini bar, and opens the player again when that page
+  /// is closed.
+  ///
+  /// If the player is expanded again while the page is open, back first
+  /// collapses it as usual, then closes the page, and the player opens
+  /// again: back returns to where the page was opened from.
+  Future<T?> _pushFromPlayer<T extends Object?>(Route<T> route) {
+    final reopen = _hasTrack && expansion.value > 0;
+    if (expansion.value > 0) collapse();
+    final result = pagesNavigator!.push(route);
+    if (reopen) {
+      unawaited(
+        result.whenComplete(() {
+          // Not when playback stopped meanwhile, or the user is already
+          // moving the player.
+          if (mounted && _hasTrack && expansion.value == 0 && !isDragging) {
+            expand();
+          }
+        }),
+      );
+    }
+    return result;
+  }
+
   void _cancelDrag() {
     _dragMode = null;
     activeDrag.value = null;
@@ -437,7 +496,11 @@ class PlayerShellState extends ConsumerState<PlayerShell>
     // A page opened from the area above the panel: show it with the mini
     // player instead of leaving the panel over it.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && expansion.value > 0 && !_video) collapse();
+      // Not again when it is already collapsing (a page opened from the
+      // player collapses it first).
+      if (mounted && expansion.value > 0 && !_video && !_collapsing) {
+        collapse();
+      }
     });
   }
 

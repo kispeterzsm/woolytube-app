@@ -15,6 +15,7 @@ import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../database/database.dart';
+import '../player/player_shell.dart';
 import '../providers/chapter_fetch_jobs.dart';
 import '../providers/playlist_counts_provider.dart';
 import '../providers/playback_providers.dart';
