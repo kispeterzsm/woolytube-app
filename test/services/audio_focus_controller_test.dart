@@ -164,4 +164,37 @@ void main() {
 
     expect(session.activeChanges, [true, false]);
   });
+
+  test('Play during a transient loss asks Android again', () async {
+    await controller.initialize(enabled: true);
+    isPlaying = true;
+    await controller.requestFocus();
+    session.interrupt(begin: true, type: AudioInterruptionType.pause);
+    await pumpEventQueue();
+
+    expect(await controller.requestFocus(), isTrue);
+    expect(session.activeChanges, [true, false, true]);
+
+    // Granted afresh: the next request needs no new question.
+    expect(await controller.requestFocus(), isTrue);
+    expect(session.activeChanges, [true, false, true]);
+  });
+
+  test('Play refused during a call does not play and asks again', () async {
+    await controller.initialize(enabled: true);
+    isPlaying = true;
+    await controller.requestFocus();
+    session.interrupt(begin: true, type: AudioInterruptionType.pause);
+    await pumpEventQueue();
+
+    session.grantFocus = false;
+    expect(await controller.requestFocus(), isFalse);
+    // The refused request is dropped so the next one reaches Android.
+    expect(session.activeChanges, [true, false, false]);
+    expect(await controller.requestFocus(), isFalse);
+
+    session.grantFocus = true;
+    expect(await controller.requestFocus(), isTrue);
+    expect(session.activeChanges.last, isTrue);
+  });
 }

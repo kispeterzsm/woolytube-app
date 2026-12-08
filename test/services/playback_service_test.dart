@@ -252,7 +252,8 @@ void main() {
       session.grantFocus = true;
       await playback.playTrack(track, [track]);
       expect(playback.currentTrack!.id, track.id);
-      expect(session.activeChanges, [true]);
+      // The refused request was dropped, so this one asked Android again.
+      expect(session.activeChanges, [false, true]);
     });
 
     test('resume after stop neither takes focus nor plays', () async {

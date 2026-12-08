@@ -64,6 +64,8 @@ class PlatformPlaybackAudioSession implements PlaybackAudioSession {
 /// * A permanent loss pauses for good and abandons focus.
 /// * Becoming noisy (headphones unplugged) always pauses, even when the
 ///   "pause for other apps" option is disabled.
+/// * An explicit request during a transient loss asks Android again, so
+///   Play cannot start music over a call.
 class AudioFocusController {
   AudioFocusController({
     required PlaybackAudioSession session,
@@ -85,6 +87,9 @@ class AudioFocusController {
   bool _enabled = true;
   bool _hasFocus = false;
   bool _resumeAfterInterruption = false;
+
+  /// A transient loss began and has not ended; focus is still held.
+  bool _transientLoss = false;
 
   bool get enabled => _enabled;
 
@@ -108,10 +113,12 @@ class AudioFocusController {
         case AudioInterruptionType.duck:
           return;
         case AudioInterruptionType.pause:
+          _transientLoss = true;
           _resumeAfterInterruption = _isPlaying();
           if (_resumeAfterInterruption) await _pausePlayback();
         case AudioInterruptionType.unknown:
           _resumeAfterInterruption = false;
+          _transientLoss = false;
           await _pausePlayback();
           await abandonFocus();
       }
@@ -122,6 +129,7 @@ class AudioFocusController {
       case AudioInterruptionType.unknown:
         return;
       case AudioInterruptionType.pause:
+        _transientLoss = false;
         if (!_resumeAfterInterruption) return;
         _resumeAfterInterruption = false;
         await _resumePlayback();
@@ -147,13 +155,28 @@ class AudioFocusController {
     // An explicit request means playback is taking charge again, so a stale
     // interruption must not resume it later on its own.
     _resumeAfterInterruption = false;
-    if (!_enabled || _hasFocus) return true;
+    if (!_enabled) return true;
+    if (_hasFocus && !_transientLoss) return true;
+    if (_hasFocus) {
+      // Focus was kept through a call or an assistant. An explicit Play must
+      // ask again: Android refuses while a call holds focus.
+      _hasFocus = false;
+      _transientLoss = false;
+      await _session.setActive(false);
+    }
     _hasFocus = await _session.setActive(true);
+    if (!_hasFocus) {
+      // audio_session keeps a refused request and would report the next one
+      // as granted without asking Android; dropping it makes the next Play
+      // ask again.
+      await _session.setActive(false);
+    }
     return _hasFocus;
   }
 
   Future<void> abandonFocus() async {
     _resumeAfterInterruption = false;
+    _transientLoss = false;
     if (!_hasFocus) return;
     _hasFocus = false;
     await _session.setActive(false);
