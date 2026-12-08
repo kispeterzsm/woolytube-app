@@ -2,6 +2,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rxdart/rxdart.dart';
 import 'package:woolytube/database/database.dart';
 import 'package:woolytube/pages/lyrics_page.dart';
 import 'package:woolytube/providers/playback_providers.dart';
@@ -12,6 +13,7 @@ import 'package:woolytube/services/chapters.dart';
 import 'package:woolytube/services/download_network_policy.dart';
 import 'package:woolytube/services/lyrics/lyrics_models.dart';
 import 'package:woolytube/services/playback_service.dart';
+import 'package:woolytube/widgets/timed_lyrics_list.dart';
 
 import '../helpers/real_fonts.dart';
 import '../helpers/test_database.dart';
@@ -29,6 +31,7 @@ void main() {
   });
 
   tearDown(() async {
+    await player.close();
     await db.close();
   });
 
@@ -68,6 +71,11 @@ void main() {
     int offsetMs = 0,
     bool pinned = false,
     LyricsMode kind = LyricsMode.lyrics,
+    bool synced = true,
+    List<LyricsLineDraft> lines = const [
+      LyricsLineDraft('Hey brother', startMs: 5000),
+      LyricsLineDraft('There\'s an endless road to rediscover', startMs: 9500),
+    ],
   }) => LyricsDocDraft(
     trackId: trackId,
     chapterId: chapterId,
@@ -78,14 +86,17 @@ void main() {
     sourceRef: '42',
     matchedArtist: 'Avicii',
     matchedTitle: 'Hey Brother',
-    synced: true,
+    synced: synced,
     pinned: pinned,
     checkedAt: DateTime(2026, 11, 8),
-    lines: const [
-      LyricsLineDraft('Hey brother', startMs: 5000),
-      LyricsLineDraft('There\'s an endless road to rediscover', startMs: 9500),
-    ],
+    lines: lines,
   );
+
+  const threeLines = [
+    LyricsLineDraft('Hey brother', startMs: 5000),
+    LyricsLineDraft('There\'s an endless road to rediscover', startMs: 9500),
+    LyricsLineDraft('Hey sister', startMs: 14000),
+  ];
 
   Future<void> pumpPage(
     WidgetTester tester,
@@ -116,6 +127,67 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  /// The mark behind the line being sung and its colour, in the band's
+  /// box; null when nothing is marked.
+  (Rect, Color)? bandOf(WidgetTester tester) {
+    final box = tester.renderObject<RenderBox>(
+      find.byKey(const ValueKey('lyrics-band')),
+    );
+    final canvas = TestRecordingCanvas();
+    final context = TestRecordingPaintingContext(canvas);
+    box.paint(context, Offset.zero);
+    context.dispose();
+    for (final call in canvas.invocations) {
+      final invocation = call.invocation;
+      if (invocation.memberName != #drawRRect) continue;
+      final paint = invocation.positionalArguments[1] as Paint;
+      if (paint.color.toARGB32() & 0xFFFFFF != 0x2196F3) continue;
+      final rrect = invocation.positionalArguments[0] as RRect;
+      expect(rrect.tlRadius, lyricsBandRadius);
+      return (rrect.outerRect, paint.color);
+    }
+    return null;
+  }
+
+  /// The rows of lines [lineNos], in the band's box.
+  Rect rowsRect(WidgetTester tester, List<int> lineNos) {
+    final origin = tester.getTopLeft(find.byKey(const ValueKey('lyrics-band')));
+    return lineNos
+        .map(
+          (n) => tester
+              .getRect(find.byKey(ValueKey('lyrics-line-$n')))
+              .shift(-origin),
+        )
+        .reduce((a, b) => a.expandToInclude(b));
+  }
+
+  void expectBandOn(
+    WidgetTester tester,
+    List<int> lineNos, {
+    Color color = lyricsBandColor,
+  }) {
+    final band = bandOf(tester);
+    expect(band, isNotNull, reason: 'no line is marked');
+    final rows = rowsRect(tester, lineNos);
+    final width =
+        tester.getSize(find.byKey(const ValueKey('lyrics-band'))).width;
+    expect(
+      band!.$1,
+      rectMoreOrLessEquals(
+        Rect.fromLTRB(
+          lyricsBandInset,
+          rows.top,
+          width - lyricsBandInset,
+          rows.bottom,
+        ),
+      ),
+    );
+    expect(band.$2.toARGB32(), color.toARGB32());
+  }
+
+  FontWeight? weightOf(WidgetTester tester, String text) =>
+      tester.widget<Text>(find.text(text)).style?.fontWeight;
 
   /// Drift's stream queries leave a timer behind; unmount first.
   Future<void> unmount(WidgetTester tester) async {
@@ -158,12 +230,14 @@ void main() {
     // A fresh start begins at the line, no seek needed.
     expect(player.startAts, [const Duration(milliseconds: 9500)]);
     expect(player.seeks, isEmpty);
+    expectBandOn(tester, [1]);
 
     // Now this file plays: only a seek.
     await tester.tap(find.byKey(const ValueKey('lyrics-line-0')));
     await tester.pumpAndSettle();
     expect(player.played, hasLength(1));
     expect(player.seeks.last, const Duration(milliseconds: 5000));
+    expectBandOn(tester, [0]);
     await unmount(tester);
   });
 
@@ -239,6 +313,21 @@ void main() {
     await tester.pumpAndSettle();
     expect(lyrics.calls, ['shift ${track.id} null 2000']);
     expect(find.text('Moved +2.0 s'), findsOneWidget);
+    // The sheet marks the line being sung by the new times.
+    FontWeight? sheetWeight(int lineNo) =>
+        tester
+            .widget<Text>(
+              find
+                  .descendant(
+                    of: find.byKey(ValueKey('lyrics-timing-line-$lineNo')),
+                    matching: find.byType(Text),
+                  )
+                  .last,
+            )
+            .style
+            ?.fontWeight;
+    expect(sheetWeight(0), FontWeight.w600);
+    expect(sheetWeight(1), FontWeight.normal);
     final doc = (await db.lyricsDocFor(track.id, null))!;
     expect((await db.lyricsLinesForDoc(doc.id)).map((l) => l.startMs), [
       7000,
@@ -484,6 +573,247 @@ void main() {
     await unmount(tester);
   });
 
+  testWidgets('the line being sung is marked, and the mark glides to the '
+      'next line', (tester) async {
+    final track = await addTrack();
+    await db.replaceLyricsDoc(found(track.id, lines: threeLines));
+    player.item = PlaybackItem(track);
+    player.at = const Duration(milliseconds: 6000);
+    await pumpPage(tester, track);
+
+    expectBandOn(tester, [0]);
+    expect(weightOf(tester, 'Hey brother'), FontWeight.w600);
+    final road = 'There\'s an endless road to rediscover';
+    expect(weightOf(tester, road), FontWeight.normal);
+
+    // Playback ticks past the next line's start.
+    player.at = const Duration(milliseconds: 9400);
+    await tester.pump();
+    player.at = const Duration(milliseconds: 9600);
+    await tester.pump();
+    // The glide starts at the next frame.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    final top = bandOf(tester)!.$1.top;
+    expect(top, greaterThan(rowsRect(tester, [0]).top));
+    expect(top, lessThan(rowsRect(tester, [1]).top));
+
+    await tester.pumpAndSettle();
+    expectBandOn(tester, [1]);
+    expect(weightOf(tester, 'Hey brother'), FontWeight.normal);
+    expect(weightOf(tester, road), FontWeight.w600);
+
+    // Paused: no ticks, the mark stays.
+    await tester.pump(const Duration(seconds: 5));
+    expectBandOn(tester, [1]);
+    await unmount(tester);
+  });
+
+  testWidgets('a seek moves the mark at once', (tester) async {
+    final track = await addTrack();
+    await db.replaceLyricsDoc(found(track.id, lines: threeLines));
+    player.item = PlaybackItem(track);
+    player.at = const Duration(milliseconds: 6000);
+    await pumpPage(tester, track);
+    expectBandOn(tester, [0]);
+
+    player.at = const Duration(milliseconds: 14500);
+    await tester.pump();
+    expectBandOn(tester, [2]);
+    await unmount(tester);
+  });
+
+  testWidgets('lines with the same time are marked together', (tester) async {
+    final track = await addTrack();
+    await db.replaceLyricsDoc(
+      found(
+        track.id,
+        lines: const [
+          LyricsLineDraft('Hey brother', startMs: 5000),
+          LyricsLineDraft('Oh', startMs: 9500),
+          LyricsLineDraft('Hey sister', startMs: 9500),
+          LyricsLineDraft('Know the water\'s sweet', startMs: 14000),
+        ],
+      ),
+    );
+    player.item = PlaybackItem(track);
+    player.at = const Duration(milliseconds: 10000);
+    await pumpPage(tester, track);
+
+    expectBandOn(tester, [1, 2]);
+    expect(weightOf(tester, 'Oh'), FontWeight.w600);
+    expect(weightOf(tester, 'Hey sister'), FontWeight.w600);
+    expect(weightOf(tester, 'Hey brother'), FontWeight.normal);
+    await unmount(tester);
+  });
+
+  testWidgets('a long gap dims the mark', (tester) async {
+    final track = await addTrack();
+    await db.replaceLyricsDoc(
+      found(
+        track.id,
+        lines: const [
+          LyricsLineDraft('Hey brother', startMs: 5000),
+          LyricsLineDraft('Oh', startMs: 9500),
+          LyricsLineDraft('Hey sister', startMs: 30000),
+        ],
+      ),
+    );
+    player.item = PlaybackItem(track);
+    player.at = const Duration(milliseconds: 9500 + 5000);
+    await pumpPage(tester, track);
+    expectBandOn(tester, [1]);
+
+    player.at = const Duration(milliseconds: 9500 + 11000);
+    await tester.pumpAndSettle();
+    expectBandOn(tester, [1], color: lyricsBandRestingColor);
+
+    player.at = const Duration(milliseconds: 30000);
+    await tester.pumpAndSettle();
+    expectBandOn(tester, [2]);
+    await unmount(tester);
+  });
+
+  testWidgets('nothing is marked while another track plays, before the '
+      'first line, or for untimed lyrics', (tester) async {
+    final track = await addTrack();
+    final other = await insertTestTrack(
+      db,
+      playlistId: track.playlistId,
+      index: 2,
+      title: 'Other',
+    );
+    await db.replaceLyricsDoc(found(track.id, lines: threeLines));
+    player.item = PlaybackItem(other);
+    player.at = const Duration(milliseconds: 6000);
+    await pumpPage(tester, track);
+    expect(bandOf(tester), isNull);
+    expect(weightOf(tester, 'Hey brother'), FontWeight.normal);
+    expect(find.byKey(const ValueKey('lyrics-follow')), findsNothing);
+
+    player.item = PlaybackItem(track);
+    player.at = const Duration(milliseconds: 1000);
+    await tester.pumpAndSettle();
+    expect(bandOf(tester), isNull);
+
+    player.at = const Duration(milliseconds: 6000);
+    await tester.pumpAndSettle();
+    expectBandOn(tester, [0]);
+
+    // "Use without timing" keeps the times but drops the mark.
+    await db.replaceLyricsDoc(
+      found(track.id, lines: threeLines, synced: false),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Hey sister'), findsOneWidget);
+    expect(bandOf(tester), isNull);
+    expect(weightOf(tester, 'Hey brother'), FontWeight.normal);
+    await unmount(tester);
+  });
+
+  testWidgets("a chapter's lyrics are marked only while that chapter plays", (
+    tester,
+  ) async {
+    final track = await addTrack(chapters: mix);
+    await db.replaceLyricsDoc(
+      found(track.id, chapterId: 'b', offsetMs: 60000, lines: threeLines),
+    );
+    player.item = PlaybackItem(track, mix.downloaded[1]);
+    player.at = const Duration(milliseconds: 6000);
+    await pumpPage(tester, track, chapterId: 'b');
+    expectBandOn(tester, [0]);
+
+    // The whole file plays, still in the intro.
+    player.item = PlaybackItem(track);
+    player.at = const Duration(milliseconds: 30000);
+    await tester.pumpAndSettle();
+    expect(find.text('2. Hey Brother'), findsOneWidget);
+    expect(bandOf(tester), isNull);
+
+    // On into the chapter.
+    player.at = const Duration(milliseconds: 60000 + 10000);
+    await tester.pumpAndSettle();
+    expectBandOn(tester, [1]);
+    await unmount(tester);
+  });
+
+  testWidgets('the page moves to the chapter that starts playing, unless '
+      'another was picked by hand', (tester) async {
+    const three = ChapterData(
+      downloaded: [
+        MediaChapter(id: 'a', title: 'Intro', startMs: 0, endMs: 60000),
+        MediaChapter(
+          id: 'b',
+          title: 'Hey Brother',
+          startMs: 60000,
+          endMs: 120000,
+        ),
+        MediaChapter(
+          id: 'c',
+          title: 'Wake Me Up',
+          startMs: 120000,
+          endMs: 240000,
+        ),
+      ],
+      durationMs: 240000,
+    );
+    final track = await addTrack(chapters: three);
+    for (final chapter in three.downloaded) {
+      await db.replaceLyricsDoc(
+        found(
+          track.id,
+          chapterId: chapter.id,
+          offsetMs: chapter.startMs,
+          lines: [LyricsLineDraft('${chapter.title} line', startMs: 1000)],
+        ),
+      );
+    }
+    await pumpPage(tester, track, chapterId: 'b');
+    expect(find.text('2. Hey Brother'), findsOneWidget);
+
+    player.item = PlaybackItem(track, three.downloaded[1]);
+    await tester.pumpAndSettle();
+    expect(find.text('2. Hey Brother'), findsOneWidget);
+    player.item = PlaybackItem(track, three.downloaded[2]);
+    await tester.pumpAndSettle();
+    expect(find.text('3. Wake Me Up'), findsOneWidget);
+    expect(find.text('Wake Me Up line'), findsOneWidget);
+
+    // Picked by hand: the page stays there.
+    await tester.tap(find.byKey(const ValueKey('lyrics-chapter-selector')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('lyrics-unit-a')));
+    await tester.pumpAndSettle();
+    expect(find.text('1. Intro'), findsOneWidget);
+    player.item = PlaybackItem(track, three.downloaded[1]);
+    await tester.pumpAndSettle();
+    expect(find.text('1. Intro'), findsOneWidget);
+
+    // Once the picked chapter plays, the page follows again.
+    player.item = PlaybackItem(track, three.downloaded[0]);
+    await tester.pumpAndSettle();
+    player.item = PlaybackItem(track, three.downloaded[1]);
+    await tester.pumpAndSettle();
+    expect(find.text('2. Hey Brother'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('a page opened on another chapter than the one playing '
+      'stays there', (tester) async {
+    final track = await addTrack(chapters: mix);
+    await db.replaceLyricsDoc(found(track.id, chapterId: 'b', offsetMs: 60000));
+    player.item = PlaybackItem(track, mix.downloaded[0]);
+    await pumpPage(tester, track, chapterId: 'b');
+    expect(find.text('2. Hey Brother'), findsOneWidget);
+
+    player.item = PlaybackItem(track);
+    await tester.pumpAndSettle();
+    player.item = PlaybackItem(track, mix.downloaded[0]);
+    await tester.pumpAndSettle();
+    expect(find.text('2. Hey Brother'), findsOneWidget);
+    await unmount(tester);
+  });
+
   test('menu labels follow the playlist mode', () {
     expect(lyricsMenuTitle(null), 'Lyrics…');
     expect(lyricsMenuTitle('transcript'), 'Transcript…');
@@ -539,7 +869,17 @@ void main() {
 /// Records plays and seeks. playTrack is answered in [noSuchMethod] so a
 /// new optional parameter does not break this fake.
 class _Player implements PlaybackService {
-  PlaybackItem? item;
+  final _items = BehaviorSubject<PlaybackItem?>.seeded(null);
+  final _positions = BehaviorSubject<Duration>.seeded(Duration.zero);
+
+  PlaybackItem? get item => _items.value;
+  set item(PlaybackItem? value) => _items.add(value);
+
+  Future<void> close() async {
+    await _items.close();
+    await _positions.close();
+  }
+
   bool playing = false;
   final played = <(int, String?, bool)>[];
   final seeks = <Duration>[];
@@ -548,19 +888,25 @@ class _Player implements PlaybackService {
   @override
   PlaybackItem? get currentItem => item;
   @override
+  Stream<PlaybackItem?> get currentItemStream => _items.stream;
+  @override
   bool get isPlaying => playing;
 
   @override
-  Future<void> seekTo(Duration position) async => seeks.add(position);
+  Future<void> seekTo(Duration position) async {
+    seeks.add(position);
+    at = position;
+  }
 
   /// What the player reports as its position in the current item.
-  Duration at = Duration.zero;
+  Duration get at => _positions.value;
+  set at(Duration value) => _positions.add(value);
 
   @override
   Duration get position => at;
 
   @override
-  Stream<Duration> get positionStream => Stream.value(at);
+  Stream<Duration> get positionStream => _positions.stream;
 
   @override
   Stream<bool> get isPlayingStream => Stream.value(playing);
@@ -591,13 +937,17 @@ class _Player implements PlaybackService {
       final chapterId = invocation.namedArguments[#chapterId] as String?;
       final whole = invocation.namedArguments[#whole] as bool? ?? false;
       played.add((track.id, chapterId, whole));
-      startAts.add(invocation.namedArguments[#startAt] as Duration?);
+      final startAt = invocation.namedArguments[#startAt] as Duration?;
+      startAts.add(startAt);
       final chapter =
           chapterId == null
               ? null
               : ChapterData.decode(
                 track.chaptersJson,
               ).active.firstWhere((c) => c.id == chapterId);
+      at = Duration(
+        milliseconds: (startAt?.inMilliseconds ?? 0) - (chapter?.startMs ?? 0),
+      );
       item = PlaybackItem(track, chapter);
       playing = true;
       return Future<void>.value();

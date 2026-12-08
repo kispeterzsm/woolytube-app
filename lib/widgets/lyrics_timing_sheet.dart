@@ -7,7 +7,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/database.dart';
 import '../providers/playback_providers.dart';
 import '../providers/providers.dart';
+import '../services/lyrics/lyrics_cursor.dart';
 import '../services/playback_service.dart';
+import 'timed_lyrics_list.dart';
 
 const _accent = Color(0xFF2196F3);
 const _muted = Color(0xFF999999);
@@ -263,7 +265,7 @@ class _LyricsTimingSheetState extends ConsumerState<LyricsTimingSheet> {
                 ),
               ),
             const Divider(height: 1, color: Color(0xFF3A3A3A)),
-            Expanded(child: _lineList(player)),
+            Expanded(child: _lineList()),
             const Divider(height: 1, color: Color(0xFF3A3A3A)),
             Padding(
               padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
@@ -336,64 +338,50 @@ class _LyricsTimingSheetState extends ConsumerState<LyricsTimingSheet> {
     );
   }
 
-  Widget _lineList(PlaybackService player) {
-    return StreamBuilder<Duration>(
-      stream: player.positionStream,
-      builder: (context, snapshot) {
-        final now =
-            snapshot.data == null ? null : _docMs(player, snapshot.data!);
-        // The line being sung by the current times.
-        LyricsLine? current;
-        if (now != null) {
-          for (final line in _lines) {
-            final start = line.startMs;
-            if (start != null && start <= now) current = line;
-          }
-        }
-        return ListView.builder(
-          key: const ValueKey('lyrics-timing-lines'),
-          padding: const EdgeInsets.only(bottom: 8),
-          itemCount: _lines.length,
-          itemBuilder: (context, i) {
-            final line = _lines[i];
-            final start = line.startMs;
-            final isCurrent = identical(line, current);
-            return InkWell(
-              key: ValueKey('lyrics-timing-line-${line.lineNo}'),
-              onTap: start == null || _busy ? null : () => _tapLine(line),
-              child: Container(
-                color: isCurrent ? const Color(0x332196F3) : null,
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SizedBox(
-                      width: 56,
-                      child: Text(
-                        start == null ? '' : _timestamp(start),
-                        style: const TextStyle(
-                          color: _accent,
-                          fontSize: 13,
-                          fontFeatures: [FontFeature.tabularFigures()],
-                        ),
-                      ),
+  /// The lines, with the line being sung marked by the current times. The
+  /// list never scrolls by itself, so it can't move under a tap.
+  Widget _lineList() {
+    return TimedLyricsList(
+      listKey: const ValueKey('lyrics-timing-lines'),
+      lines: _lines,
+      span: lyricsSpanOf(widget.track, _doc!),
+      follow: false,
+      padding: const EdgeInsets.only(bottom: 8),
+      lineBuilder: (context, i, current) {
+        final line = _lines[i];
+        final start = line.startMs;
+        return InkWell(
+          key: ValueKey('lyrics-timing-line-${line.lineNo}'),
+          onTap: start == null || _busy ? null : () => _tapLine(line),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  width: 56,
+                  child: Text(
+                    start == null ? '' : _timestamp(start),
+                    style: const TextStyle(
+                      color: _accent,
+                      fontSize: 13,
+                      fontFeatures: [FontFeature.tabularFigures()],
                     ),
-                    Expanded(
-                      child: Text(
-                        line.lineText,
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 16,
-                          fontWeight:
-                              isCurrent ? FontWeight.w600 : FontWeight.normal,
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
-              ),
-            );
-          },
+                Expanded(
+                  child: Text(
+                    line.lineText,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: current ? FontWeight.w600 : FontWeight.normal,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         );
       },
     );

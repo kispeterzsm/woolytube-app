@@ -7,11 +7,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/database.dart';
 import '../providers/playback_providers.dart';
 import '../providers/providers.dart';
+import '../services/chapter_playback.dart';
 import '../services/chapters.dart';
+import '../services/lyrics/lyrics_cursor.dart';
 import '../services/lyrics/lyrics_models.dart';
 import '../services/lyrics/lyrics_service.dart' show LyricsService;
 import '../widgets/lyrics_picker_sheet.dart';
 import '../widgets/lyrics_timing_sheet.dart';
+import '../widgets/timed_lyrics_list.dart';
 import '../widgets/mobile_data_download_guard.dart';
 import '../services/track_title.dart';
 
@@ -29,7 +32,8 @@ class _Unit {
 }
 
 /// A track's lyrics or transcript: what was found, where from, the lines
-/// (tap a timed one to play from there), and ways to correct it.
+/// (tap a timed one to play from there; the line being sung is marked
+/// while it plays), and ways to correct it.
 class LyricsPage extends ConsumerStatefulWidget {
   const LyricsPage({super.key, required this.track, this.chapterId});
 
@@ -55,6 +59,18 @@ class _LyricsPageState extends ConsumerState<LyricsPage> {
   LyricsDoc? _linesDoc;
   Future<List<LyricsLine>>? _lines;
 
+  /// The page moves to the chapter that starts playing, unless the owner
+  /// picked another one by hand.
+  StreamSubscription<PlaybackItem?>? _itemSub;
+
+  /// The chapter of this file that plays; null for another file or the
+  /// whole file.
+  String? _playingChapterId;
+  bool _followPlayingUnit = true;
+
+  /// The [_Unit.key] shown.
+  String? _shownKey;
+
   @override
   void initState() {
     super.initState();
@@ -67,6 +83,34 @@ class _LyricsPageState extends ConsumerState<LyricsPage> {
           (p) => p.id.equals(widget.track.playlistId),
         )).watchSingleOrNull();
     _docs = db.watchLyricsDocsForTrack(widget.track.id);
+    final player = ref.read(playbackServiceProvider);
+    _playingChapterId = _chapterIdOf(player.currentItem);
+    // Opened on another chapter than the one playing: stay there.
+    _followPlayingUnit =
+        widget.chapterId == null ||
+        _playingChapterId == null ||
+        widget.chapterId == _playingChapterId;
+    _itemSub = player.currentItemStream.listen(_onItem);
+  }
+
+  @override
+  void dispose() {
+    _itemSub?.cancel();
+    super.dispose();
+  }
+
+  String? _chapterIdOf(PlaybackItem? item) =>
+      item?.track.id == widget.track.id ? item!.chapter?.id : null;
+
+  void _onItem(PlaybackItem? item) {
+    final id = _chapterIdOf(item);
+    if (id == _playingChapterId) return;
+    _playingChapterId = id;
+    // The chapter picked by hand plays now: follow the music again.
+    if (id != null && id == _shownKey) _followPlayingUnit = true;
+    if (id != null && _followPlayingUnit && _shownKey != 'whole' && mounted) {
+      setState(() => _selectedKey = id);
+    }
   }
 
   Future<void> _run(Future<void> Function() action) async {
@@ -253,6 +297,7 @@ class _LyricsPageState extends ConsumerState<LyricsPage> {
             : units.where((u) => u.key == widget.chapterId).firstOrNull ??
                 units.first);
     final doc = byKey[unit.key];
+    _shownKey = unit.key;
     final playable = track.status == 'complete' && track.filePath != null;
     final blocked =
         mode == null ? null : LyricsService.fetchBlockedReason(track, mode);
@@ -295,8 +340,12 @@ class _LyricsPageState extends ConsumerState<LyricsPage> {
                 selected: unit,
                 docs: byKey,
                 enabled: !_busy,
-                onSelected:
-                    (picked) => setState(() => _selectedKey = picked.key),
+                onSelected: (picked) {
+                  _followPlayingUnit =
+                      _playingChapterId == null ||
+                      picked.key == _playingChapterId;
+                  setState(() => _selectedKey = picked.key);
+                },
               ),
             _StatusHeader(doc: doc, mode: mode),
             if (blocked != null)
@@ -401,13 +450,20 @@ class _LyricsPageState extends ConsumerState<LyricsPage> {
                   ],
                 );
               }
-              return ListView.builder(
-                key: const ValueKey('lyrics-lines'),
-                padding: padding,
-                itemCount: header.length + lines.length,
-                itemBuilder: (context, i) {
-                  if (i < header.length) return header[i];
-                  final line = lines[i - header.length];
+              return TimedLyricsList(
+                // Another doc gets a fresh list; a timing shift keeps it.
+                key: ValueKey('lyrics-view-${doc.id}'),
+                listKey: const ValueKey('lyrics-lines'),
+                lines: lines,
+                span: doc.synced ? lyricsSpanOf(track, doc) : null,
+                header: header,
+                bottomInset: overlay,
+                // Room for the "Current line" button below the last line.
+                padding: EdgeInsets.only(
+                  bottom: (doc.synced ? 72 : 24) + overlay,
+                ),
+                lineBuilder: (context, i, current) {
+                  final line = lines[i];
                   final startMs = line.startMs;
                   // A timing shift can move a line before the doc's start.
                   final fileMs =
@@ -416,6 +472,7 @@ class _LyricsPageState extends ConsumerState<LyricsPage> {
                           : doc.offsetMs + max<int>(0, startMs);
                   return _LineRow(
                     line: line,
+                    current: current,
                     onTap:
                         fileMs == null || !playable || _busy
                             ? null
@@ -669,41 +726,55 @@ class _UnitSelector extends StatelessWidget {
 }
 
 class _LineRow extends StatelessWidget {
-  const _LineRow({required this.line, required this.onTap});
+  const _LineRow({
+    required this.line,
+    required this.current,
+    required this.onTap,
+  });
 
   final LyricsLine line;
+
+  /// Being sung right now.
+  final bool current;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final startMs = line.startMs;
-    return InkWell(
-      key: ValueKey('lyrics-line-${line.lineNo}'),
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (startMs != null)
-              SizedBox(
-                width: 56,
+    return Semantics(
+      selected: current,
+      child: InkWell(
+        key: ValueKey('lyrics-line-${line.lineNo}'),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (startMs != null)
+                SizedBox(
+                  width: 56,
+                  child: Text(
+                    lyricsTimestamp(startMs),
+                    style: const TextStyle(
+                      color: _accent,
+                      fontSize: 13,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              Expanded(
                 child: Text(
-                  lyricsTimestamp(startMs),
-                  style: const TextStyle(
-                    color: _accent,
-                    fontSize: 13,
-                    fontFeatures: [FontFeature.tabularFigures()],
+                  line.lineText,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 16,
+                    fontWeight: current ? FontWeight.w600 : FontWeight.normal,
                   ),
                 ),
               ),
-            Expanded(
-              child: Text(
-                line.lineText,
-                style: const TextStyle(color: Colors.white, fontSize: 16),
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
