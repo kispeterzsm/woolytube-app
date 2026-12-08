@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../providers/lifecycle_provider.dart';
 import '../providers/playback_providers.dart';
 import '../providers/providers.dart';
 import '../services/update_service.dart';
@@ -18,6 +19,7 @@ import '../services/library_layout.dart';
 import '../services/library_restore_service.dart';
 import '../services/loudness_service.dart';
 import '../services/metadata_service.dart';
+import '../services/phone_permission.dart';
 import '../services/playback_service.dart';
 import '../widgets/plane_mode_toggle.dart';
 import '../widgets/settings_section_header.dart';
@@ -38,6 +40,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   AppUpdate? _availableUpdate;
   bool _autoDownloadWithMobileData = false;
   bool _pauseOnAudioInterruption = true;
+
+  /// "Pause while the phone rings" as stored; it only works while
+  /// [_callAccessGranted]. Null until Android answered whether it is.
+  bool _pauseWhileRinging = false;
+  bool? _callAccessGranted;
   bool _evenOutVolume = false;
   EvenOutMode _evenOutMode = EvenOutMode.normal;
   bool _loudnessOnlyWhileCharging = true;
@@ -68,6 +75,26 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     unawaited(_loadVersion());
     unawaited(_loadLibraryFoldersUpdated());
     unawaited(_loadCopiedSettingsWaiting());
+    unawaited(_refreshCallAccess());
+    // Call access may be allowed or taken away in Android's settings.
+    ref.listenManual<AppLifecycleState>(appLifecycleProvider, (_, state) {
+      if (state == AppLifecycleState.resumed) unawaited(_refreshCallAccess());
+    });
+  }
+
+  Future<bool> _readCallAccess() async {
+    try {
+      return await ref.read(phonePermissionProvider).isGranted();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _refreshCallAccess() async {
+    final granted = await _readCallAccess();
+    if (mounted && granted != _callAccessGranted) {
+      setState(() => _callAccessGranted = granted);
+    }
   }
 
   Future<void> _loadLibraryFoldersUpdated() async {
@@ -91,8 +118,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       final evenOutMode = await settings.getEvenOutMode();
       final onlyWhileCharging = await settings.getLoudnessOnlyWhileCharging();
       final strength = await settings.getPlaneModeStrength();
+      final pauseWhileRinging = await settings.getPauseWhileRinging();
       if (mounted) {
         setState(() {
+          _pauseWhileRinging = pauseWhileRinging;
           _evenOutVolume = evenOutVolume;
           _evenOutMode = evenOutMode;
           _loudnessOnlyWhileCharging = onlyWhileCharging;
@@ -185,6 +214,95 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         ),
       );
     }
+  }
+
+  Future<void> _setPauseWhileRinging(bool enabled) async {
+    final player = _playerOrNull();
+    final settings = ref.read(appSettingsServiceProvider);
+    if (!enabled) {
+      final saved = await _save(
+        apply: () => _pauseWhileRinging = false,
+        revert: () => _pauseWhileRinging = true,
+        write: () => settings.setPauseWhileRinging(false),
+      );
+      if (saved) await _tellPlayer(() => player?.setPauseWhileRinging(false));
+      return;
+    }
+    final permission = ref.read(phonePermissionProvider);
+    var granted = await _readCallAccess();
+    if (!granted) {
+      if (!mounted) return;
+      final allow = await showDialog<bool>(
+        context: context,
+        builder:
+            (ctx) => AlertDialog(
+              title: const Text('Allow call access?'),
+              content: const Text(
+                'To pause when a call comes in, WoolyTube needs to know when '
+                'the phone rings. Android calls this permission "make and '
+                'manage phone calls". WoolyTube only checks whether the phone '
+                'is ringing or in a call. It never makes or answers calls '
+                'and does not see who is calling.',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Not now'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('Continue'),
+                ),
+              ],
+            ),
+      );
+      if (allow != true || !mounted) return;
+      PhonePermissionResult result;
+      try {
+        result = await permission.request();
+      } catch (_) {
+        result = PhonePermissionResult.denied;
+      }
+      if (!mounted) return;
+      switch (result) {
+        case PhonePermissionResult.granted:
+          granted = true;
+        case PhonePermissionResult.denied:
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Pause while the phone rings stays off: call access was not '
+                'allowed.',
+              ),
+            ),
+          );
+          return;
+        case PhonePermissionResult.permanentlyDenied:
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text(
+                'Call access is turned off for WoolyTube in Android\'s '
+                'settings.',
+              ),
+              action: SnackBarAction(
+                label: 'Open settings',
+                onPressed: () => unawaited(permission.openSettings()),
+              ),
+            ),
+          );
+          return;
+      }
+    }
+    final wasStored = _pauseWhileRinging;
+    final saved = await _save(
+      apply: () {
+        _callAccessGranted = granted;
+        _pauseWhileRinging = true;
+      },
+      revert: () => _pauseWhileRinging = wasStored,
+      write: () => settings.setPauseWhileRinging(true),
+    );
+    if (saved) await _tellPlayer(() => player?.setPauseWhileRinging(true));
   }
 
   Future<void> _setEvenOutVolume(bool enabled) async {
@@ -586,6 +704,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   /// How playback behaves.
   List<Widget> _playbackRows() {
     final saving = _isSavingSettings;
+    // Shown as stored until Android said whether call access is allowed.
+    final callAccessMissing = _callAccessGranted == false;
     return [
       const SettingsSectionHeader('Playback'),
       SwitchListTile(
@@ -596,6 +716,20 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         ),
         value: _pauseOnAudioInterruption,
         onChanged: saving ? null : _setPauseOnAudioInterruption,
+      ),
+      SwitchListTile(
+        key: const ValueKey('pause-while-ringing'),
+        secondary: const Icon(Icons.ring_volume_outlined),
+        title: const Text('Pause while the phone rings'),
+        subtitle: Text(
+          _pauseWhileRinging && callAccessMissing
+              ? 'Off: WoolyTube may no longer see calls. Turn on to allow it '
+                  'again.'
+              : 'Even on vibrate or silent. Plays on if you miss or decline '
+                  'the call.',
+        ),
+        value: _pauseWhileRinging && !callAccessMissing,
+        onChanged: saving ? null : _setPauseWhileRinging,
       ),
     ];
   }

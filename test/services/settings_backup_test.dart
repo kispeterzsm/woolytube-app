@@ -10,11 +10,14 @@ import 'package:woolytube/database/database.dart';
 import 'package:woolytube/services/add_playlist_defaults.dart';
 import 'package:woolytube/services/app_settings_service.dart';
 import 'package:woolytube/services/audio_processing.dart';
+import 'package:woolytube/services/call_state_monitor.dart';
 import 'package:woolytube/services/library_export_service.dart';
 import 'package:woolytube/services/library_layout.dart';
+import 'package:woolytube/services/library_restore_service.dart';
 import 'package:woolytube/services/log_service.dart';
 import 'package:woolytube/services/media_thumbnail_service.dart';
 import 'package:woolytube/services/metadata_service.dart';
+import 'package:woolytube/services/playback_service.dart';
 import 'package:woolytube/services/playback_settings_store.dart';
 import 'package:woolytube/services/settings_changes.dart';
 import 'package:woolytube/services/settings_mirror.dart';
@@ -95,6 +98,7 @@ void main() {
   Future<void> chooseEverything() async {
     await settings.setAutoDownloadWithMobileData(true);
     await settings.setPauseOnAudioInterruption(false);
+    await settings.setPauseWhileRinging(true);
     await settings.setEvenOutVolume(true);
     await settings.setEvenOutMode(EvenOutMode.quiet);
     await settings.setLoudnessOnlyWhileCharging(false);
@@ -128,6 +132,7 @@ void main() {
   Future<void> expectEverythingChosen() async {
     expect(await settings.getAutoDownloadWithMobileData(), isTrue);
     expect(await settings.getPauseOnAudioInterruption(), isFalse);
+    expect(await settings.getPauseWhileRinging(), isTrue);
     expect(await settings.getEvenOutVolume(), isTrue);
     expect(await settings.getEvenOutMode(), EvenOutMode.quiet);
     expect(await settings.getLoudnessOnlyWhileCharging(), isFalse);
@@ -223,6 +228,32 @@ void main() {
         expect(flat[entry.key], entry.value);
       }
     }
+  });
+
+  test('pausing while the phone rings is kept with the app settings', () async {
+    await settings.setPauseWhileRinging(true);
+    await exporter.writeSettingsFile();
+
+    final sections = (readFile()['sections'] as Map).cast<String, Map>();
+    expect(
+      sections[AppSettingsService.appSection]![AppSettingsService
+          .pauseWhileRingingKey],
+      isTrue,
+    );
+    SharedPreferences.setMockInitialValues({});
+    await exporter.restoreSettings();
+    expect(await settings.getPauseWhileRinging(), isTrue);
+  });
+
+  test('a restore hands pausing while the phone rings to the player, and a '
+      'failure there keeps the other settings', () async {
+    await settings.setPauseWhileRinging(true);
+    final player = _RestoredPlayer()..ringingFails = true;
+
+    await applyRestoredSettings(settings, player, null);
+
+    expect(player.pauseWhileRinging, [true]);
+    expect(player.rememberedOptionsApplied, isTrue);
   });
 
   test('an older flat file still restores, and the sections of a version 2 '
@@ -328,8 +359,8 @@ void main() {
       addTearDown(subscription.cancel);
       await chooseEverything();
       await Future<void>.delayed(Duration.zero);
-      // Six app settings, four player options, the add-playlist defaults.
-      expect(told, 11);
+      // Seven app settings, four player options, the add-playlist defaults.
+      expect(told, 12);
 
       told = 0;
       await storeBookkeeping();
@@ -619,4 +650,38 @@ LibraryExportService exporterFor(
     settings,
     log,
   );
+}
+
+/// Records what a settings restore hands to the player.
+class _RestoredPlayer implements PlaybackService {
+  final pauseWhileRinging = <bool>[];
+  bool ringingFails = false;
+  bool rememberedOptionsApplied = false;
+
+  @override
+  Future<void> setPauseOnAudioInterruption(bool enabled) async {}
+
+  @override
+  Future<void> setEvenOutVolume(bool enabled) async {}
+
+  @override
+  Future<void> setEvenOutMode(EvenOutMode mode) async {}
+
+  @override
+  Future<void> setPlaneModeStrength(PlaneModeStrength strength) async {}
+
+  @override
+  Future<CallMonitorStart?> setPauseWhileRinging(bool enabled) async {
+    pauseWhileRinging.add(enabled);
+    if (ringingFails) throw StateError('no call watching');
+    return CallMonitorStart.started;
+  }
+
+  @override
+  Future<void> applyRememberedOptions() async {
+    rememberedOptionsApplied = true;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

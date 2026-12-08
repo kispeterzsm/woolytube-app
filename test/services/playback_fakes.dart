@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:media_kit/media_kit.dart' as kit;
 import 'package:woolytube/services/audio_focus_controller.dart';
+import 'package:woolytube/services/call_state_monitor.dart';
 
 /// Minimal media_kit stream surface for [FakePlayer].
 class FakePlayerStreams implements kit.PlayerStream {
@@ -134,12 +135,25 @@ class FakePlayer implements kit.Player {
 }
 
 /// A scriptable audio session: [grantFocus] decides whether focus requests
-/// succeed, and interruptions can be injected.
+/// succeed, [headsetOutput] what [hasHeadsetOutput] answers, and
+/// interruptions can be injected.
 class FakeAudioSession implements PlaybackAudioSession {
   final _interruptions = StreamController<AudioInterruptionEvent>.broadcast();
   final _noisy = StreamController<void>.broadcast();
   final activeChanges = <bool>[];
   bool grantFocus = true;
+  bool? headsetOutput;
+
+  /// When set, [hasHeadsetOutput] waits for it, so tests can act while
+  /// Android is being asked.
+  Completer<void>? headsetOutputGate;
+
+  @override
+  Future<bool?> hasHeadsetOutput() async {
+    final gate = headsetOutputGate;
+    if (gate != null) await gate.future;
+    return headsetOutput;
+  }
 
   @override
   Stream<AudioInterruptionEvent> get interruptionEventStream =>
@@ -167,4 +181,32 @@ class FakeAudioSession implements PlaybackAudioSession {
     await _interruptions.close();
     await _noisy.close();
   }
+}
+
+/// Call states the test reports by hand; [startResult] decides whether
+/// watching starts.
+class FakePhoneCallStates implements PhoneCallStates {
+  final _states = StreamController<PhoneCallState>.broadcast(sync: true);
+  CallMonitorStart startResult = CallMonitorStart.started;
+  int startCount = 0;
+  int stopCount = 0;
+
+  @override
+  Stream<PhoneCallState> get states => _states.stream;
+
+  void emit(PhoneCallState state) => _states.add(state);
+
+  @override
+  Future<CallMonitorStart> start() async {
+    startCount++;
+    return startResult;
+  }
+
+  @override
+  Future<void> stop() async {
+    stopCount++;
+  }
+
+  @override
+  Future<void> dispose() => _states.close();
 }

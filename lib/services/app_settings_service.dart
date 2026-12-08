@@ -52,6 +52,7 @@ class AppSettingsService {
   static const legacySubtitleLanguagesKey = 'subtitle_languages';
 
   static const pauseOnAudioInterruptionKey = 'pause_on_audio_interruption';
+  static const pauseWhileRingingKey = 'pause_while_ringing';
   static const dismissedImportUrlsKey = 'dismissed_import_urls';
   static const lastYtDlpUpdateAttemptKey = 'last_ytdlp_update_attempt';
   static const evenOutVolumeKey = 'even_out_volume';
@@ -82,6 +83,7 @@ class AppSettingsService {
   static const backedUpSettings = [
     BackedUpSetting(appSection, autoDownloadWithMobileDataKey, _acceptBool),
     BackedUpSetting(appSection, pauseOnAudioInterruptionKey, _acceptBool),
+    BackedUpSetting(appSection, pauseWhileRingingKey, _acceptBool),
     BackedUpSetting(appSection, evenOutVolumeKey, _acceptBool),
     BackedUpSetting(appSection, evenOutModeKey, _acceptEvenOutMode),
     BackedUpSetting(appSection, loudnessOnlyWhileChargingKey, _acceptBool),
@@ -155,6 +157,19 @@ class AppSettingsService {
   Future<void> setPauseOnAudioInterruption(bool enabled) async {
     final preferences = await _preferencesLoader();
     await preferences.setBool(pauseOnAudioInterruptionKey, enabled);
+    SettingsChanges.notify();
+  }
+
+  /// Pauses playback while the phone rings, also on vibrate or silent. Only
+  /// works with the phone permission.
+  Future<bool> getPauseWhileRinging() async {
+    final preferences = await _preferencesLoader();
+    return preferences.getBool(pauseWhileRingingKey) ?? false;
+  }
+
+  Future<void> setPauseWhileRinging(bool enabled) async {
+    final preferences = await _preferencesLoader();
+    await preferences.setBool(pauseWhileRingingKey, enabled);
     SettingsChanges.notify();
   }
 

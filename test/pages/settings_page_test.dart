@@ -8,10 +8,13 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:woolytube/pages/debug_log_page.dart';
 import 'package:woolytube/pages/settings_page.dart';
+import 'package:woolytube/providers/lifecycle_provider.dart';
 import 'package:woolytube/providers/playback_providers.dart';
 import 'package:woolytube/providers/providers.dart';
 import 'package:woolytube/services/app_settings_service.dart';
+import 'package:woolytube/services/call_state_monitor.dart';
 import 'package:woolytube/services/library_export_service.dart';
+import 'package:woolytube/services/phone_permission.dart';
 import 'package:woolytube/services/playback_service.dart';
 import 'package:woolytube/widgets/settings_section_header.dart';
 
@@ -138,6 +141,197 @@ void main() {
     expect(find.byType(DebugLogPage), findsOneWidget);
   });
 
+  group('Pause while the phone rings', () {
+    final tile = find.byKey(const ValueKey('pause-while-ringing'));
+    SwitchListTile ringSwitch(WidgetTester tester) =>
+        tester.widget<SwitchListTile>(tile);
+    Future<bool?> stored() async => (await SharedPreferences.getInstance())
+        .getBool(AppSettingsService.pauseWhileRingingKey);
+
+    Future<(_Player, _PhonePermission)> pump(
+      WidgetTester tester, {
+      bool granted = false,
+      PhonePermissionResult answer = PhonePermissionResult.granted,
+    }) async {
+      final player = _Player();
+      final permission =
+          _PhonePermission()
+            ..granted = granted
+            ..answer = answer;
+      await pumpSettings(
+        tester,
+        overrides: [
+          playbackServiceProvider.overrideWithValue(player),
+          phonePermissionProvider.overrideWithValue(permission),
+        ],
+      );
+      return (player, permission);
+    }
+
+    testWidgets('is off by default, right under the pause setting', (
+      tester,
+    ) async {
+      await pump(tester);
+      double top(Finder finder) => tester.getTopLeft(finder).dy;
+
+      expect(ringSwitch(tester).value, isFalse);
+      expect(
+        find.text(
+          'Even on vibrate or silent. Plays on if you miss or decline the '
+          'call.',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        top(tile),
+        inExclusiveRange(
+          top(find.text('Pause when other apps play sound')),
+          top(find.widgetWithText(SettingsSectionHeader, 'Troubleshooting')),
+        ),
+      );
+    });
+
+    testWidgets('turns on at once when call access is allowed', (tester) async {
+      final (player, permission) = await pump(tester, granted: true);
+
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Allow call access?'), findsNothing);
+      expect(permission.requests, 0);
+      expect(ringSwitch(tester).value, isTrue);
+      expect(await stored(), isTrue);
+      expect(player.pauseWhileRinging, [true]);
+    });
+
+    testWidgets('explains call access before Android asks', (tester) async {
+      final (player, permission) = await pump(tester);
+
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(find.text('Allow call access?'), findsOneWidget);
+      expect(find.textContaining('make and manage phone calls'), findsOne);
+      expect(permission.requests, 0);
+
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+      expect(permission.requests, 1);
+      expect(ringSwitch(tester).value, isTrue);
+      expect(await stored(), isTrue);
+      expect(player.pauseWhileRinging, [true]);
+    });
+
+    testWidgets('Not now leaves it off without asking Android', (tester) async {
+      final (player, permission) = await pump(tester);
+
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Not now'));
+      await tester.pumpAndSettle();
+
+      expect(permission.requests, 0);
+      expect(ringSwitch(tester).value, isFalse);
+      expect(await stored(), isNull);
+      expect(player.pauseWhileRinging, isEmpty);
+    });
+
+    testWidgets('stays off and says why when call access is denied', (
+      tester,
+    ) async {
+      final (player, _) = await pump(
+        tester,
+        answer: PhonePermissionResult.denied,
+      );
+
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text(
+          'Pause while the phone rings stays off: call access was not '
+          'allowed.',
+        ),
+        findsOneWidget,
+      );
+      expect(ringSwitch(tester).value, isFalse);
+      expect(await stored(), isNull);
+      expect(player.pauseWhileRinging, isEmpty);
+    });
+
+    testWidgets('offers Android settings when access is denied for good', (
+      tester,
+    ) async {
+      final (_, permission) = await pump(
+        tester,
+        answer: PhonePermissionResult.permanentlyDenied,
+      );
+
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text(
+          "Call access is turned off for WoolyTube in Android's "
+          'settings.',
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Open settings'));
+      await tester.pumpAndSettle();
+      expect(permission.settingsOpened, 1);
+      expect(ringSwitch(tester).value, isFalse);
+      expect(await stored(), isNull);
+    });
+
+    testWidgets('shows off with a warning when access was taken away', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({
+        AppSettingsService.pauseWhileRingingKey: true,
+      });
+      final (_, permission) = await pump(tester);
+
+      expect(ringSwitch(tester).value, isFalse);
+      expect(
+        find.text(
+          'Off: WoolyTube may no longer see calls. Turn on to allow it again.',
+        ),
+        findsOneWidget,
+      );
+
+      // Allowed again in Android's settings, then back to the app.
+      permission.granted = true;
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(SettingsPage)),
+      );
+      container.read(appLifecycleProvider.notifier).state =
+          AppLifecycleState.paused;
+      container.read(appLifecycleProvider.notifier).state =
+          AppLifecycleState.resumed;
+      await tester.pumpAndSettle();
+      expect(ringSwitch(tester).value, isTrue);
+    });
+
+    testWidgets('turns off and tells the player', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        AppSettingsService.pauseWhileRingingKey: true,
+      });
+      final (player, _) = await pump(tester, granted: true);
+      expect(ringSwitch(tester).value, isTrue);
+
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+
+      expect(ringSwitch(tester).value, isFalse);
+      expect(await stored(), isFalse);
+      expect(player.pauseWhileRinging, [false]);
+    });
+  });
+
   testWidgets('restoring settings asks first, then shows and applies them', (
     tester,
   ) async {
@@ -256,8 +450,38 @@ class _Exporter implements LibraryExportService {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _PhonePermission implements PhonePermission {
+  bool granted = false;
+  PhonePermissionResult answer = PhonePermissionResult.granted;
+  int requests = 0;
+  int settingsOpened = 0;
+
+  @override
+  Future<bool> isGranted() async => granted;
+
+  @override
+  Future<PhonePermissionResult> request() async {
+    requests++;
+    granted = answer == PhonePermissionResult.granted;
+    return answer;
+  }
+
+  @override
+  Future<void> openSettings() async {
+    settingsOpened++;
+  }
+}
+
 class _Player implements PlaybackService {
   final pauseOnInterruption = <bool>[];
+  final pauseWhileRinging = <bool>[];
+
+  @override
+  Future<CallMonitorStart?> setPauseWhileRinging(bool enabled) async {
+    pauseWhileRinging.add(enabled);
+    return enabled ? CallMonitorStart.started : null;
+  }
+
   bool fail = false;
 
   @override

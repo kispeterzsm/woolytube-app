@@ -82,6 +82,15 @@ void main() async {
   }
 
   try {
+    // Nothing native runs unless "Pause while the phone rings" is on.
+    if (await appSettingsService.getPauseWhileRinging()) {
+      await playbackService.setPauseWhileRinging(true);
+    }
+  } catch (e) {
+    debugPrint('Call watching init failed: $e');
+  }
+
+  try {
     await playbackService.setPlaneModeStrength(
       await appSettingsService.getPlaneModeStrength(),
     );
@@ -129,6 +138,7 @@ class _WoolyTubeAppState extends ConsumerState<WoolyTubeApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _playerOrNull()?.diagnosticLog = ref.read(logServiceProvider).info;
     // Once the library is ready, scheduled updates run inside this engine (no
     // second engine on the UI thread) and the download notification's Cancel
     // reaches Dart. Until then the worker uses its own engine.
@@ -144,6 +154,15 @@ class _WoolyTubeAppState extends ConsumerState<WoolyTubeApp>
         }
       }
     }, fireImmediately: true);
+  }
+
+  /// The player; there is none in some tests.
+  PlaybackService? _playerOrNull() {
+    try {
+      return ref.read(playbackServiceProvider);
+    } catch (_) {
+      return null;
+    }
   }
 
   @override
@@ -171,6 +190,10 @@ class _WoolyTubeAppState extends ConsumerState<WoolyTubeApp>
       case AppLifecycleState.resumed:
         unawaited(ref.read(pictureInPictureServiceProvider).handleAppResumed());
         unawaited(ref.read(libraryStartupProvider).onAppResumed());
+        // Call access may have been allowed in Android's settings, or the
+        // media service started the engine without the app's plugin.
+        final player = _playerOrNull();
+        if (player != null) unawaited(player.retryCallMonitor());
         break;
       case AppLifecycleState.detached:
         // Detached means the UI engine is being torn down, not merely covered

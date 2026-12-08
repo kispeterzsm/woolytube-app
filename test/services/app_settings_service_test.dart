@@ -162,6 +162,18 @@ void main() {
     expect(await settings.getPauseOnAudioInterruption(), isFalse);
   });
 
+  test(
+    'pausing while the phone rings is off by default and persisted',
+    () async {
+      final settings = AppSettingsService();
+      expect(await settings.getPauseWhileRinging(), isFalse);
+
+      await settings.setPauseWhileRinging(true);
+
+      expect(await settings.getPauseWhileRinging(), isTrue);
+    },
+  );
+
   test('reschedules automatic updates with the new preference', () async {
     final calls = <MethodCall>[];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger

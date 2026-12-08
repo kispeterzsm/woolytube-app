@@ -233,6 +233,12 @@ Future<void> applyRestoredSettings(
     // Applies at the next start.
   }
   try {
+    // Its own try: watching calls must not keep the rest from applying.
+    await player.setPauseWhileRinging(await settings.getPauseWhileRinging());
+  } catch (_) {
+    // Applies at the next start.
+  }
+  try {
     // Shuffle, autoplay, audio-only and the plane mode switch.
     await player.applyRememberedOptions();
   } catch (_) {

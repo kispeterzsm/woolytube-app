@@ -1,8 +1,15 @@
 package com.woolytube.woolytube
 
+import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Rect
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.Build
+import androidx.core.content.ContextCompat
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodChannel
 import kotlinx.coroutines.CoroutineScope
@@ -18,12 +25,21 @@ import kotlinx.coroutines.cancel
  * Handlers installed by the activity kept the destroyed activity reachable
  * and called into it; these handlers only hold the application context and
  * reach the activity through [MainActivity.current] when one is alive.
+ *
+ * The call-state channel lives here too, so "Pause while the phone rings"
+ * keeps working with the screen locked and the activity closed.
+ *
+ * The audio-route channel lives here too, so an unplug pauses playback
+ * whether or not WoolyTube holds audio focus, and Dart can ask whether
+ * headphones are connected.
  */
 class WoolyTubeAppPlugin : FlutterPlugin {
     companion object {
         private const val BACKGROUND_CHANNEL = "com.woolytube/background"
         private const val APP_UPDATE_CHANNEL = "com.woolytube/app_update"
         const val PLAYBACK_CHANNEL = "com.woolytube/playback"
+        const val CALL_STATE_CHANNEL = "com.woolytube/call_state"
+        const val AUDIO_ROUTE_CHANNEL = "com.woolytube/audio_route"
     }
 
     private var backgroundChannel: MethodChannel? = null
@@ -32,6 +48,14 @@ class WoolyTubeAppPlugin : FlutterPlugin {
     /** Dart's picture-in-picture handler (PictureInPictureService). */
     var playbackChannel: MethodChannel? = null
         private set
+
+    /** Dart's call-state watcher (PlatformPhoneCallStates). */
+    private var callStateChannel: MethodChannel? = null
+    private var callStateMonitor: CallStateMonitor? = null
+
+    /** Dart's becoming-noisy listener (PlatformBecomingNoisyEvents). */
+    private var audioRouteChannel: MethodChannel? = null
+    private var noisyReceiver: BroadcastReceiver? = null
 
     private var scope: CoroutineScope? = null
 
@@ -87,17 +111,123 @@ class WoolyTubeAppPlugin : FlutterPlugin {
                 }
             }
         }
+
+        val monitor = CallStateMonitor(context) { state ->
+            callStateChannel?.invokeMethod("callStateChanged", state)
+        }
+        callStateMonitor = monitor
+        callStateChannel = MethodChannel(binding.binaryMessenger, CALL_STATE_CHANNEL).also {
+            it.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "start" -> result.success(monitor.start())
+                    "stop" -> {
+                        monitor.stop()
+                        result.success(null)
+                    }
+                    "hasPermission" -> result.success(monitor.hasPermission())
+                    else -> result.notImplemented()
+                }
+            }
+        }
+
+        // audio_session only hears ACTION_AUDIO_BECOMING_NOISY while it holds
+        // audio focus, which it never does with "Pause when other apps play
+        // sound" off; this receiver makes an unplug pause playback (and
+        // cancel a resume after a call) either way. The broadcast is
+        // protected and sent by the system, which passes the not-exported
+        // check, as for MainActivity's picture-in-picture actions.
+        // Android drops the broadcast while nothing plays and no app holds
+        // focus, as during a vibrate or silent ring that paused playback;
+        // "hasHeadsetOutput" covers that case before a resume after a call.
+        audioRouteChannel = MethodChannel(binding.binaryMessenger, AUDIO_ROUTE_CHANNEL).also {
+            it.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "hasHeadsetOutput" -> result.success(hasHeadsetOutput(context))
+                    else -> result.notImplemented()
+                }
+            }
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                // Runs on the main thread, where invokeMethod belongs.
+                if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                    audioRouteChannel?.invokeMethod("becomingNoisy", null)
+                }
+            }
+        }
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        noisyReceiver = receiver
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         backgroundChannel?.setMethodCallHandler(null)
         appUpdateChannel?.setMethodCallHandler(null)
         playbackChannel?.setMethodCallHandler(null)
+        callStateMonitor?.stop()
+        callStateChannel?.setMethodCallHandler(null)
+        callStateMonitor = null
+        callStateChannel = null
+        noisyReceiver?.let {
+            try {
+                binding.applicationContext.unregisterReceiver(it)
+            } catch (e: IllegalArgumentException) {
+                // Never registered.
+            }
+        }
+        noisyReceiver = null
+        audioRouteChannel?.setMethodCallHandler(null)
+        audioRouteChannel = null
         backgroundChannel = null
         appUpdateChannel = null
         playbackChannel = null
         scope?.cancel()
         scope = null
+    }
+}
+
+/**
+ * The outputs whose loss Android reports as ACTION_AUDIO_BECOMING_NOISY:
+ * headphones, Bluetooth audio, USB audio and the like. HDMI and docks are
+ * left out, as they are rarely private listening.
+ *
+ * Constants newer than minSdk are compile-time ints that older phones
+ * simply never report.
+ */
+@SuppressLint("InlinedApi")
+private val HEADSET_OUTPUT_TYPES = setOf(
+    AudioDeviceInfo.TYPE_WIRED_HEADSET,
+    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+    AudioDeviceInfo.TYPE_LINE_ANALOG,
+    AudioDeviceInfo.TYPE_LINE_DIGITAL,
+    AudioDeviceInfo.TYPE_USB_HEADSET,
+    AudioDeviceInfo.TYPE_USB_DEVICE,
+    AudioDeviceInfo.TYPE_USB_ACCESSORY,
+    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+    AudioDeviceInfo.TYPE_HEARING_AID,
+    AudioDeviceInfo.TYPE_BLE_HEADSET,
+    AudioDeviceInfo.TYPE_BLE_SPEAKER,
+    AudioDeviceInfo.TYPE_BLE_BROADCAST,
+)
+
+/**
+ * Whether headphones or another output from [HEADSET_OUTPUT_TYPES] is
+ * connected, for "Pause while the phone rings": during a vibrate or silent
+ * ring nothing plays and nothing may hold audio focus, and Android then drops
+ * ACTION_AUDIO_BECOMING_NOISY, so Dart compares the outputs before resuming.
+ * Null when Android cannot tell.
+ */
+private fun hasHeadsetOutput(context: Context): Boolean? {
+    val audioManager = context.getSystemService(AudioManager::class.java) ?: return null
+    return try {
+        audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .any { it.type in HEADSET_OUTPUT_TYPES }
+    } catch (e: RuntimeException) {
+        null
     }
 }
 

@@ -14,6 +14,7 @@ import '../services/loudness_service.dart';
 import '../services/loudness_mirror.dart';
 import '../services/metadata_service.dart';
 import '../services/notification_service.dart';
+import '../services/phone_permission.dart';
 import '../services/update_service.dart';
 import '../services/sponsorblock_service.dart';
 import '../services/media_thumbnail_service.dart';
@@ -48,6 +49,11 @@ final chapterServiceProvider = Provider<ChapterService>(
 final databaseProvider = Provider<AppDatabase>((ref) {
   return AppDatabase();
 });
+
+/// Android's phone permission, for "Pause while the phone rings".
+final phonePermissionProvider = Provider<PhonePermission>(
+  (ref) => const PlatformPhonePermission(),
+);
 
 final logServiceProvider = Provider<LogService>((ref) {
   final service = LogService();

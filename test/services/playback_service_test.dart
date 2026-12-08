@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:woolytube/database/database.dart';
 import 'package:woolytube/services/audio_focus_controller.dart';
+import 'package:woolytube/services/call_state_monitor.dart';
 import 'package:woolytube/services/chapter_playback.dart';
 import 'package:woolytube/services/chapters.dart';
 import 'package:woolytube/services/playback_service.dart';
@@ -97,6 +98,7 @@ void main() {
     late Playlist playlist;
     late FakePlayer player;
     late FakeAudioSession session;
+    late FakePhoneCallStates calls;
     late PlaybackService playback;
     late List<String> messages;
     var nextIndex = 1;
@@ -150,12 +152,14 @@ void main() {
       nextIndex = 1;
       player = FakePlayer();
       session = FakeAudioSession();
+      calls = FakePhoneCallStates();
       messages = [];
-      playback = PlaybackService(db, player: player);
+      playback = PlaybackService(db, player: player, callStates: calls);
       playback.messages.listen(messages.add);
       await playback.initializeAudioFocus(
         pauseOnAudioInterruption: true,
         audioSession: session,
+        resumeAfterCallDelay: Duration.zero,
       );
     });
 
@@ -254,6 +258,74 @@ void main() {
       expect(playback.currentTrack!.id, track.id);
       // The refused request was dropped, so this one asked Android again.
       expect(session.activeChanges, [false, true]);
+    });
+
+    test('the phone ringing pauses and a missed call resumes', () async {
+      final track = await addTrack('track');
+      final log = <String>[];
+      playback.diagnosticLog = log.add;
+      expect(
+        await playback.setPauseWhileRinging(true),
+        CallMonitorStart.started,
+      );
+      expect(playback.watchingCalls, isTrue);
+      await playback.playTrack(track, [track]);
+      expect(player.state.playing, isTrue);
+
+      calls.emit(PhoneCallState.ringing);
+      await settle();
+      expect(player.state.playing, isFalse);
+      expect(session.activeChanges, [true], reason: 'focus is kept');
+
+      calls.emit(PhoneCallState.idle);
+      await settle();
+      expect(player.state.playing, isTrue);
+      expect(log, contains('Phone call state: ringing'));
+      expect(log, contains('Phone ringing: paused'));
+    });
+
+    test('turning ringing off stops watching and the resume', () async {
+      final track = await addTrack('track');
+      await playback.setPauseWhileRinging(true);
+      await playback.playTrack(track, [track]);
+      calls.emit(PhoneCallState.ringing);
+      await settle();
+
+      expect(await playback.setPauseWhileRinging(false), isNull);
+      expect(calls.stopCount, 1);
+      expect(playback.watchingCalls, isFalse);
+      calls.emit(PhoneCallState.idle);
+      await settle();
+      expect(player.state.playing, isFalse);
+    });
+
+    test('call watching is tried again once it may start', () async {
+      calls.startResult = CallMonitorStart.noPermission;
+      expect(
+        await playback.setPauseWhileRinging(true),
+        CallMonitorStart.noPermission,
+      );
+      expect(playback.watchingCalls, isFalse);
+
+      calls.startResult = CallMonitorStart.started;
+      await playback.retryCallMonitor();
+      expect(playback.watchingCalls, isTrue);
+      expect(calls.startCount, 2);
+
+      // Already watching: nothing more to do.
+      await playback.retryCallMonitor();
+      expect(calls.startCount, 2);
+    });
+
+    test('ringing is ignored while the setting is off', () async {
+      final track = await addTrack('track');
+      await playback.playTrack(track, [track]);
+      await playback.retryCallMonitor();
+      calls.emit(PhoneCallState.ringing);
+      await settle();
+
+      expect(calls.startCount, 0);
+      expect(player.state.playing, isTrue);
     });
 
     test('resume after stop neither takes focus nor plays', () async {

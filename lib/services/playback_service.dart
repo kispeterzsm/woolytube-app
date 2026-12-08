@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import '../database/database.dart';
 import 'audio_focus_controller.dart';
 import 'audio_processing.dart';
+import 'call_state_monitor.dart';
 import 'chapter_playback.dart';
 import 'chapters.dart';
 import 'loudness_service.dart';
@@ -262,6 +263,18 @@ class PlaybackService
   bool get hasLoadedMedia => _loadedTrackId != null;
   AudioFocusController? _audioFocusController;
 
+  /// Where "Pause while the phone rings" hears about calls; created when
+  /// first needed, so nothing native runs while the setting is off.
+  PhoneCallStates? _callStatesOverride;
+  PhoneCallStates get _callStates =>
+      _callStatesOverride ??= PlatformPhoneCallStates();
+  bool _pauseWhileRinging = false;
+  bool _watchingCalls = false;
+  StreamSubscription<PhoneCallState>? _callStateSubscription;
+
+  /// Lines for the Debug log; set by the app once the log exists.
+  void Function(String message)? diagnosticLog;
+
   // VideoController is lazy — only created when video playback is needed.
   // Attaching it eagerly causes Android to create a GL surface that gets
   // destroyed on background, which makes libmpv restart the file.
@@ -449,16 +462,20 @@ class PlaybackService
   ///
   /// [setMpvProperty] replaces setting an mpv option on the real player (for
   /// tests, whose players have no mpv behind them).
+  ///
+  /// [callStates] replaces the phone's call states (for tests).
   PlaybackService(
     this._db, {
     Random? random,
     Player? player,
     PlaybackSettingsStore? settingsStore,
     Future<void> Function(String name, String value)? setMpvProperty,
+    PhoneCallStates? callStates,
   }) : _settingsStore =
            settingsStore ??
            (player == null ? SharedPreferencesPlaybackSettingsStore() : null),
-       _setMpvPropertyOverride = setMpvProperty {
+       _setMpvPropertyOverride = setMpvProperty,
+       _callStatesOverride = callStates {
     _player = player ?? Player();
     _albumQueue = AlbumPlaybackQueue(random: random);
     // Route the sleep timer through the transition chain so a track change
@@ -568,9 +585,12 @@ class PlaybackService
     if (!listEquals(upNext, _upNextQueue.value)) _upNextQueue.add(upNext);
   }
 
+  /// [resumeAfterCallDelay] replaces the pause before playback resumes
+  /// after a missed or declined call (for tests).
   Future<void> initializeAudioFocus({
     required bool pauseOnAudioInterruption,
     PlaybackAudioSession? audioSession,
+    Duration resumeAfterCallDelay = const Duration(seconds: 1),
   }) async {
     final controller = AudioFocusController(
       session: audioSession ?? await PlatformPlaybackAudioSession.create(),
@@ -581,6 +601,8 @@ class PlaybackService
       // A file that is still opening is about to play, so an interruption
       // must pause it and resume it afterwards.
       isPlaying: () => isPlaying || _loading,
+      resumeAfterCallDelay: resumeAfterCallDelay,
+      log: (message) => diagnosticLog?.call(message),
     );
     await controller.initialize(enabled: pauseOnAudioInterruption);
     _audioFocusController = controller;
@@ -588,6 +610,47 @@ class PlaybackService
 
   Future<void> setPauseOnAudioInterruption(bool enabled) async {
     await _audioFocusController?.setEnabled(enabled);
+  }
+
+  /// Whether calls are being watched for "Pause while the phone rings".
+  bool get watchingCalls => _watchingCalls;
+
+  /// "Pause while the phone rings": pauses while the phone rings, also on
+  /// vibrate or silent, and resumes when the call is missed, declined or
+  /// over (see [AudioFocusController.handleCallState]). Returns whether
+  /// calls could be watched; null when turned off.
+  Future<CallMonitorStart?> setPauseWhileRinging(bool enabled) async {
+    if (!enabled) {
+      _pauseWhileRinging = false;
+      await _callStateSubscription?.cancel();
+      _callStateSubscription = null;
+      if (_watchingCalls) await _callStates.stop();
+      _watchingCalls = false;
+      _audioFocusController?.cancelCallResume();
+      return null;
+    }
+    _pauseWhileRinging = true;
+    _callStateSubscription ??= _callStates.states.listen((state) {
+      diagnosticLog?.call('Phone call state: ${state.name}');
+      unawaited(_audioFocusController?.handleCallState(state));
+    });
+    final result = await _callStates.start();
+    _watchingCalls = result == CallMonitorStart.started;
+    if (!_watchingCalls) {
+      diagnosticLog?.call(
+        'Pause while the phone rings is on but cannot watch calls: '
+        '${result.name}',
+      );
+    }
+    return result;
+  }
+
+  /// Tries again to watch calls, for example after the permission was
+  /// allowed in Android's settings or once the app's plugin is there.
+  Future<void> retryCallMonitor() async {
+    if (_pauseWhileRinging && !_watchingCalls) {
+      await setPauseWhileRinging(true);
+    }
   }
 
   Future<void> _pauseForFocusLoss() async {
@@ -2756,6 +2819,11 @@ class PlaybackService
     _uiPositionTimer?.cancel();
     _cancelLoadWatch();
     _sleepTimer.dispose();
+    await _callStateSubscription?.cancel();
+    _callStateSubscription = null;
+    if (_watchingCalls) await _callStates.stop();
+    _watchingCalls = false;
+    await _callStatesOverride?.dispose();
     await _audioFocusController?.dispose();
     await _player.dispose();
     await Future.wait([
